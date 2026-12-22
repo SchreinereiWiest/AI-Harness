@@ -1,19 +1,64 @@
-import 'dotenv/config'
-import express from 'express'
+import { createApp } from './app.js'
+import { readConfig } from './config.js'
+import { createDatabase } from './db/client.js'
+import { log } from './logging.js'
+import { AdminBootstrapError, bootstrapAdmin } from './modules/auth/bootstrap.js'
 
-const app = express()
-const port = Number(process.env.PORT ?? 5100)
+async function start() {
+  const config = readConfig()
+  const db = createDatabase(config.DATABASE_URL)
+  try {
+    const bootstrap = await bootstrapAdmin(db)
+    if (bootstrap) log('info', 'admin_bootstrap', { result: bootstrap })
+  } catch (error) {
+    await db.$disconnect().catch(() => log('error', 'database_disconnect_failed'))
+    throw error
+  }
 
-app.use(express.json())
-
-app.get('/api/health', (_req, res) => {
-  res.json({
-    status: 'ok',
-    service: 'ai-harness',
-    timestamp: new Date().toISOString(),
+  let stopping = false
+  const app = createApp(config, db, () => stopping)
+  const server = app.listen(config.PORT, config.HOST, () => {
+    log('info', 'server_listening', { port: config.PORT })
   })
-})
 
-app.listen(port, '127.0.0.1', () => {
-  console.log(`AI Harness API running on port ${port}`)
-})
+  function stop(exitCode = 0) {
+    if (stopping) return
+    stopping = true
+    log('info', 'server_stopping')
+    const timeout = setTimeout(() => {
+      log('error', 'shutdown_timeout')
+      process.exit(1)
+    }, 15_000).unref()
+
+    server.close(async () => {
+      try {
+        await db.$disconnect()
+        process.exitCode = exitCode
+      } catch {
+        log('error', 'database_disconnect_failed')
+        process.exitCode = 1
+      } finally {
+        clearTimeout(timeout)
+      }
+    })
+  }
+
+  process.once('SIGINT', () => stop())
+  process.once('SIGTERM', () => stop())
+  server.once('error', () => {
+    log('error', 'server_listen_failed', { port: config.PORT })
+    stop(1)
+  })
+}
+
+try {
+  await start()
+} catch (error) {
+  const expectedError = error instanceof AdminBootstrapError ||
+    (error instanceof Error && error.message.startsWith('Invalid or missing configuration:'))
+  const message = expectedError
+    ? error.message
+    : 'Backend startup failed.'
+  log('error', 'startup_failed', { message })
+  process.exitCode = 1
+}

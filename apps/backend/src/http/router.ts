@@ -1,0 +1,34 @@
+import { Router } from 'express'
+import type { HealthResponse, ReadinessResponse } from '@ai-harness/shared'
+import type { Config } from '../config.js'
+import { checkDatabase, type Database } from '../db/client.js'
+import { createAuthRepository } from '../modules/auth/repository.js'
+import { createAuth } from '../modules/auth/router.js'
+import { requireSameOrigin } from './middleware.js'
+
+export function createApiRouter(config: Config, db: Database, isShuttingDown: () => boolean) {
+  const router = Router()
+  const auth = createAuth(config, createAuthRepository(db))
+
+  router.get('/health', (_req, res) => {
+    res.json({
+      status: 'ok',
+      service: 'ai-harness',
+      timestamp: new Date().toISOString(),
+    } satisfies HealthResponse)
+  })
+
+  router.get('/ready', async (_req, res) => {
+    const databaseUp = await checkDatabase(db)
+    const ready = databaseUp && !isShuttingDown()
+    res.status(ready ? 200 : 503).json({
+      status: ready ? 'ready' : 'unavailable',
+      checks: { database: databaseUp ? 'up' : 'down' },
+    } satisfies ReadinessResponse)
+  })
+
+  router.use(requireSameOrigin(config.APP_ORIGIN))
+  router.use('/auth', auth.router)
+  router.get('/admin/access', auth.requireSession, auth.requireRole('ADMIN'), auth.sendSession)
+  return router
+}

@@ -1,0 +1,125 @@
+name: ai-harness
+
+x-backend: &backend
+  image: ai-harness-backend-dev
+  build:
+    context: .
+    dockerfile: apps/backend/Dockerfile
+    target: dev
+  init: true
+  environment: &backend-environment
+    NODE_ENV: development
+    HOST: 0.0.0.0
+    PORT: '5100'
+    DATABASE_URL: "postgresql://harness:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/harness?schema=public"
+    APP_ORIGIN: "${APP_ORIGIN:-http://${HARNESS_DEV_HOST:-ai-harness.localhost}}"
+    SESSION_TTL_HOURS: "${SESSION_TTL_HOURS:-12}"
+  volumes:
+    - ./apps/backend/src:/workspace/apps/backend/src:ro
+    - ./apps/backend/prisma:/workspace/apps/backend/prisma
+    - ./apps/backend/prisma7.config.ts:/workspace/apps/backend/prisma7.config.ts:ro
+    - ./packages/shared/src:/workspace/packages/shared/src:ro
+
+services:
+  frontend:
+    build:
+      context: .
+      dockerfile: apps/frontend/Dockerfile
+      target: dev
+    init: true
+    restart: unless-stopped
+    environment:
+      APP_ORIGIN: "${APP_ORIGIN:-http://${HARNESS_DEV_HOST:-ai-harness.localhost}}"
+      DEV_API_TARGET: "http://${COMPOSE_PROJECT_NAME:-ai-harness}-api:5100"
+      DEV_FRONTEND_HOST: 0.0.0.0
+    volumes:
+      - ./apps/frontend/src:/workspace/apps/frontend/src:ro
+      - ./apps/frontend/index.html:/workspace/apps/frontend/index.html:ro
+      - ./apps/frontend/vite.config.ts:/workspace/apps/frontend/vite.config.ts:ro
+      - ./packages/shared/src:/workspace/packages/shared/src:ro
+    networks: [proxy]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5175').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=${HARNESS_TRAEFIK_NETWORK:-traefik-proxy}"
+      - "traefik.http.routers.${COMPOSE_PROJECT_NAME:-ai-harness}-ui.rule=Host(`${HARNESS_DEV_HOST:-ai-harness.localhost}`)"
+      - "traefik.http.routers.${COMPOSE_PROJECT_NAME:-ai-harness}-ui.entrypoints=${HARNESS_TRAEFIK_ENTRYPOINT:-web}"
+      - "traefik.http.routers.${COMPOSE_PROJECT_NAME:-ai-harness}-ui.tls=${HARNESS_TRAEFIK_TLS:-false}"
+      - "traefik.http.routers.${COMPOSE_PROJECT_NAME:-ai-harness}-ui.priority=10"
+      - "traefik.http.routers.${COMPOSE_PROJECT_NAME:-ai-harness}-ui.service=${COMPOSE_PROJECT_NAME:-ai-harness}-ui"
+      - "traefik.http.services.${COMPOSE_PROJECT_NAME:-ai-harness}-ui.loadbalancer.server.port=5175"
+
+  backend:
+    <<: *backend
+    environment:
+      <<: *backend-environment
+      BOOTSTRAP_ADMIN: "${BOOTSTRAP_ADMIN:-false}"
+      BOOTSTRAP_ADMIN_EMAIL: "${BOOTSTRAP_ADMIN_EMAIL:-}"
+      BOOTSTRAP_ADMIN_PASSWORD: "${BOOTSTRAP_ADMIN_PASSWORD:-}"
+    restart: unless-stopped
+    stop_grace_period: 20s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    networks:
+      proxy:
+        aliases: ["${COMPOSE_PROJECT_NAME:-ai-harness}-api"]
+      application:
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5100/api/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 10s
+      timeout: 4s
+      retries: 5
+      start_period: 20s
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=${HARNESS_TRAEFIK_NETWORK:-traefik-proxy}"
+      - "traefik.http.routers.${COMPOSE_PROJECT_NAME:-ai-harness}-api.rule=Host(`${HARNESS_DEV_HOST:-ai-harness.localhost}`) && (Path(`/api`) || PathPrefix(`/api/`))"
+      - "traefik.http.routers.${COMPOSE_PROJECT_NAME:-ai-harness}-api.entrypoints=${HARNESS_TRAEFIK_ENTRYPOINT:-web}"
+      - "traefik.http.routers.${COMPOSE_PROJECT_NAME:-ai-harness}-api.tls=${HARNESS_TRAEFIK_TLS:-false}"
+      - "traefik.http.routers.${COMPOSE_PROJECT_NAME:-ai-harness}-api.priority=100"
+      - "traefik.http.routers.${COMPOSE_PROJECT_NAME:-ai-harness}-api.service=${COMPOSE_PROJECT_NAME:-ai-harness}-api"
+      - "traefik.http.services.${COMPOSE_PROJECT_NAME:-ai-harness}-api.loadbalancer.server.port=5100"
+
+  migrate:
+    <<: *backend
+    command: ["pnpm", "db:deploy"]
+    restart: 'no'
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [application]
+
+  postgres:
+    image: postgres:17.10-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: harness
+      POSTGRES_USER: harness
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    networks: [application]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "harness", "-d", "harness"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
+networks:
+  proxy:
+    external: true
+    name: "${HARNESS_TRAEFIK_NETWORK:-traefik-proxy}"
+  application:
+    internal: true
+
+volumes:
+  postgres-data:

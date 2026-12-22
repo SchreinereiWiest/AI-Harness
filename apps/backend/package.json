@@ -5,18 +5,32 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/server.ts",
-    "build": "tsc",
-    "start": "node dist/server.js"
+    "build": "pnpm db:generate && tsc",
+    "start": "node dist/src/server.js",
+    "lint": "oxlint src test",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test test/*.test.ts",
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate dev",
+    "db:deploy": "node scripts/migrate.mjs",
+    "create-user": "tsx src/modules/auth/create-user.ts"
   },
   "dependencies": {
     "dotenv": "^18.0.10",
     "express": "^5.3.0",
-    "zod": "^4.6.7"
+    "zod": "^4.6.7",
+    "@prisma/client": "7.10.1",
+    "@prisma/adapter-pg": "7.10.1",
+    "express-rate-limit": "8.7.6",
+    "pg": "8.23.1"
   },
   "devDependencies": {
     "@types/express": "^5.0.6",
     "@types/node": "^26.6.12",
     "tsx": "^4.23.16",
-    "typescript": "^7.1.2"
+    "typescript": "^7.1.2",
+    "@ai-harness/shared": "workspace:*",
+    "prisma": "7.10.1",
+    "oxlint": "^1.98.0"
   }
 }

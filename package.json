@@ -3,7 +3,18 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "pnpm -r --parallel run dev",
-    "build": "pnpm -r run build"
+    "dev": "pnpm db:generate && pnpm -r --parallel run dev",
+    "build": "pnpm -r run build",
+    "lint": "pnpm -r run lint",
+    "typecheck": "pnpm db:generate && pnpm -r run typecheck",
+    "test": "pnpm db:generate && pnpm --filter @ai-harness/backend test",
+    "db:generate": "pnpm --filter @ai-harness/backend db:generate",
+    "db:migrate": "pnpm --filter @ai-harness/backend db:migrate",
+    "db:deploy": "pnpm --filter @ai-harness/backend db:deploy"
+  },
+  "packageManager": "pnpm@12.9.0",
+  "engines": {
+    "node": "24.x",
+    "pnpm": "12.9.0"
   }
 }

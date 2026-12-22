@@ -1,0 +1,133 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-harness
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ai-harness
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ai-harness
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 20
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+        - name: frontend-tmp
+          emptyDir:
+            sizeLimit: 32Mi
+      containers:
+        - name: frontend
+          image: registry.example.invalid/ai-harness/frontend:replace-me
+          ports:
+            - name: http
+              containerPort: 8080
+          volumeMounts:
+            - name: frontend-tmp
+              mountPath: /tmp
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 101
+            runAsGroup: 101
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              cpu: 250m
+              memory: 64Mi
+        - name: backend
+          image: registry.example.invalid/ai-harness/backend:replace-me
+          ports:
+            - name: api
+              containerPort: 5100
+          env:
+            - name: APP_ORIGIN
+              value: https://harness.example.invalid
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: replace-runtime-db-secret
+                  key: DATABASE_URL
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          readinessProbe:
+            httpGet:
+              path: /api/ready
+              port: api
+            timeoutSeconds: 4
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: api
+          resources:
+            requests:
+              cpu: 100m
+              memory: 192Mi
+            limits:
+              cpu: '1'
+              memory: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ai-harness
+spec:
+  selector:
+    app.kubernetes.io/name: ai-harness
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+    - name: api
+      port: 5100
+      targetPort: api
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ai-harness
+spec:
+  ingressClassName: replace-traefik-class
+  tls:
+    - hosts:
+        - harness.example.invalid
+      secretName: replace-tls-secret
+  rules:
+    - host: harness.example.invalid
+      http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: ai-harness
+                port:
+                  number: 5100
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: ai-harness
+                port:
+                  number: 80

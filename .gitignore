@@ -6,3 +6,4 @@ dist/
 *.log
 coverage/
 .vite/
+apps/backend/generated/
