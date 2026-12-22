@@ -11,11 +11,12 @@ export class ApiError extends Error {
 
 export const handleError: ErrorRequestHandler = (error, _req, res, next) => {
   if (res.headersSent) {
-    // The connection can no longer carry a structured error response.
+    // Hat die Antwort schon begonnen, übernimmt Express die Behandlung der Verbindung.
     next(new Error('Response already started'))
     return
   }
 
+  // Feste API-Meldungen halten Eingabedaten und interne Informationen aus Fehlerantworten heraus.
   let failure: ApiError
   if (error instanceof ApiError) {
     failure = error

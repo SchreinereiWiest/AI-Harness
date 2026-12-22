@@ -5,6 +5,7 @@ import { Prisma } from '../../../generated/prisma/client.js'
 import { hashPassword } from './password.js'
 import { emailSchema, passwordSchema, roleSchema } from './validation.js'
 
+// E-Mail und Rolle kommen aus der Kommandozeile. Das Passwort wird separat über stdin übergeben.
 async function createUser() {
   const [email, role = 'ADMIN'] = process.argv.slice(2)
   const parsedEmail = emailSchema.safeParse(email)
@@ -19,6 +20,7 @@ async function createUser() {
     input += chunk
     if (input.length > 130) throw new Error('Password must contain 15 to 128 characters.')
   }
+  // Nur den Zeilenumbruch der Eingabe entfernen. Leerzeichen können zum Passwort gehören.
   const password = passwordSchema.safeParse(input.replace(/\r?\n$/, ''))
   if (!password.success) throw new Error('Password must contain 15 to 128 characters.')
 

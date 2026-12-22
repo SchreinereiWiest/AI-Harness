@@ -1,6 +1,7 @@
 import { PrismaPg } from '@prisma/adapter-pg'
 import { PrismaClient } from '../../generated/prisma/client.js'
 
+// Der PostgreSQL-Adapter verwaltet den Verbindungspool, den Prisma beim Shutdown schließt.
 export function createDatabase(databaseUrl: string) {
   const adapter = new PrismaPg({
     connectionString: databaseUrl,
@@ -15,6 +16,8 @@ export type Database = ReturnType<typeof createDatabase>
 
 export async function checkDatabase(db: Database) {
   try {
+    // Eine erfolgreiche Abfrage bestätigt die Verbindung und beide Tabellen aus der Migration.
+    // Leere Tabellen sind bei einer frischen Installation gültig.
     await db.$queryRaw`SELECT EXISTS (SELECT 1 FROM "User"), EXISTS (SELECT 1 FROM "Session")`
     return true
   } catch {

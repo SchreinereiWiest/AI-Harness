@@ -1,6 +1,7 @@
 import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 
 const options = { N: 2 ** 15, r: 8, p: 3, maxmem: 64 * 1024 * 1024 }
+// Auch für eine unbekannte E-Mail läuft scrypt. Das gleicht die Dauer der Passwortprüfung an.
 const dummyHash = `scrypt:${randomBytes(16).toString('hex')}:${randomBytes(32).toString('hex')}`
 
 function deriveKey(password: string, salt: Buffer) {
@@ -15,6 +16,7 @@ function deriveKey(password: string, salt: Buffer) {
 export async function hashPassword(password: string) {
   const salt = randomBytes(16)
   const key = await deriveKey(password, salt)
+  // Das Format speichert neben dem Hash auch das individuelle Salt für die spätere Prüfung.
   return `scrypt:${salt.toString('hex')}:${key.toString('hex')}`
 }
 

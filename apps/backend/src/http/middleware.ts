@@ -4,6 +4,7 @@ import type { User } from '@ai-harness/shared'
 import { log } from '../logging.js'
 import { ApiError } from './errors.js'
 
+// res.locals gilt pro Anfrage und wird von den Middleware-Funktionen gemeinsam genutzt.
 declare global {
   namespace Express {
     interface Locals {
@@ -24,6 +25,7 @@ export const requestContext: RequestHandler = (req, res, next) => {
   })
 
   res.on('finish', () => {
+    // Regelmäßige, erfolgreiche Betriebsprüfungen würden das Zugriffslog füllen.
     if (res.statusCode < 400 && ['/api/health', '/api/ready'].includes(req.originalUrl)) return
     log('info', 'request_completed', {
       requestId,
@@ -35,6 +37,7 @@ export const requestContext: RequestHandler = (req, res, next) => {
   next()
 }
 
+// Der Origin-Abgleich schützt schreibende Cookie-Anfragen vor Aufrufen von fremden Webseiten.
 export function requireSameOrigin(origin: string): RequestHandler {
   return (req, _res, next) => {
     if (['GET', 'HEAD', 'OPTIONS'].includes(req.method) || req.get('Origin') === origin) {

@@ -10,6 +10,7 @@ export function createApiRouter(config: Config, db: Database, isShuttingDown: ()
   const router = Router()
   const auth = createAuth(config, createAuthRepository(db))
 
+  // Der Health-Endpunkt beantwortet nur die Frage, ob der HTTP-Prozess erreichbar ist.
   router.get('/health', (_req, res) => {
     res.json({
       status: 'ok',
@@ -18,6 +19,7 @@ export function createApiRouter(config: Config, db: Database, isShuttingDown: ()
     } satisfies HealthResponse)
   })
 
+  // Readiness meldet zusätzlich, ob die App mit der Datenbank arbeiten kann und Anfragen annehmen soll.
   router.get('/ready', async (_req, res) => {
     const databaseUp = await checkDatabase(db)
     const ready = databaseUp && !isShuttingDown()
@@ -29,6 +31,7 @@ export function createApiRouter(config: Config, db: Database, isShuttingDown: ()
 
   router.use(requireSameOrigin(config.APP_ORIGIN))
   router.use('/auth', auth.router)
+  // requireSession lädt den Benutzer. Danach prüft requireRole die Rolle aus der Datenbank.
   router.get('/admin/access', auth.requireSession, auth.requireRole('ADMIN'), auth.sendSession)
   return router
 }

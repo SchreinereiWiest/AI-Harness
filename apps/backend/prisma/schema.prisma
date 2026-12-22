@@ -28,5 +28,6 @@ model Session {
   expiresAt DateTime
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  // Unterstützt das Löschen abgelaufener Sitzungen eines Kontos beim nächsten Login.
   @@index([userId, expiresAt])
 }

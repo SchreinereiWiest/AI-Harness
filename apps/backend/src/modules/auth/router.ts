@@ -14,6 +14,7 @@ type AuthRepository = ReturnType<typeof createAuthRepository>
 
 export function createAuth(config: Config, repository: AuthRepository) {
   const router = express.Router()
+  // TLS kann vor Express enden. Für das Cookie zählt daher das Schema der öffentlichen Adresse.
   const secure = config.APP_ORIGIN.startsWith('https://')
   const cookieName = secure ? '__Host-harness-session' : 'harness-session'
   const cookie: CookieOptions = { httpOnly: true, sameSite: 'lax', secure, path: '/' }
@@ -45,6 +46,7 @@ export function createAuth(config: Config, repository: AuthRepository) {
     }
   }
 
+  // Dieser Handler folgt auf requireSession, das res.locals.user für die Antwort setzt.
   const sendSession: RequestHandler = (_req, res) => {
     res.json({ user: res.locals.user! } satisfies SessionResponse)
   }
@@ -55,7 +57,7 @@ export function createAuth(config: Config, repository: AuthRepository) {
     standardHeaders: 'draft-8',
     legacyHeaders: false,
     skipSuccessfulRequests: true,
-    // Use the immediate connection as the key. Clients cannot supply a trusted forwarding header.
+    // Das Limit gilt je direkter Gegenstelle. Anfragen über denselben Proxy teilen sich ein Limit.
     validate: { xForwardedForHeader: false, forwardedHeader: false },
     handler: (_req, _res, next) => next(new ApiError(429, 'TOO_MANY_ATTEMPTS', 'Try again later.')),
   })
@@ -77,6 +79,7 @@ export function createAuth(config: Config, repository: AuthRepository) {
   router.get('/session', requireSession, sendSession)
 
   router.post('/logout', async (req, res) => {
+    // Der Löschvorgang in der Datenbank widerruft die Sitzung serverseitig.
     const token = sessionToken(req)
     if (token) await repository.deleteSession(token)
     res.clearCookie(cookieName, cookie).status(204).end()
