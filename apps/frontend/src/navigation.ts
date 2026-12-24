@@ -4,10 +4,14 @@ import {
 
 export const overview = { to: '/', label: 'Übersicht', icon: LayoutDashboard }
 
-export const areas = [
+export const placeholders = [
   { to: '/assistant', label: 'Assistant', icon: MessagesSquare },
   { to: '/aufgaben', label: 'Aufgaben', icon: ListChecks },
   { to: '/agents', label: 'Agents', icon: Bot },
+]
+
+const areas = [
+  ...placeholders,
   { to: '/modelle', label: 'Modelle', icon: Cpu },
   { to: '/compute', label: 'Compute', icon: Gauge },
   { to: '/integrationen', label: 'Integrationen', icon: Cable },

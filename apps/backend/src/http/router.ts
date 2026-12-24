@@ -4,9 +4,12 @@ import type { Config } from '../config.js'
 import { checkDatabase, type Database } from '../db/client.js'
 import { createAuthRepository } from '../modules/auth/repository.js'
 import { createAuth } from '../modules/auth/router.js'
+import type { ComputeModule } from '../modules/compute/index.js'
+import { createComputeRouter } from '../modules/compute/router.js'
+import { createModelsRouter } from '../modules/models/router.js'
 import { requireSameOrigin } from './middleware.js'
 
-export function createApiRouter(config: Config, db: Database, isShuttingDown: () => boolean) {
+export function createApiRouter(config: Config, db: Database, isShuttingDown: () => boolean, compute: ComputeModule) {
   const router = Router()
   const auth = createAuth(config, createAuthRepository(db))
 
@@ -33,5 +36,7 @@ export function createApiRouter(config: Config, db: Database, isShuttingDown: ()
   router.use('/auth', auth.router)
   // requireSession lädt den Benutzer. Danach prüft requireRole die Rolle aus der Datenbank.
   router.get('/admin/access', auth.requireSession, auth.requireRole('ADMIN'), auth.sendSession)
+  router.use('/compute', createComputeRouter(compute.registry, compute.monitor, auth))
+  router.use('/models', createModelsRouter(compute.registry, compute.monitor, auth))
   return router
 }

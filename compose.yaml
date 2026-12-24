@@ -56,11 +56,20 @@ services:
 
   backend:
     <<: *backend
+    env_file:
+      - path: "${COMPUTE_SECRETS_FILE:-.env.compute-secrets}"
+        required: false
     environment:
       <<: *backend-environment
       BOOTSTRAP_ADMIN: "${BOOTSTRAP_ADMIN:-false}"
       BOOTSTRAP_ADMIN_EMAIL: "${BOOTSTRAP_ADMIN_EMAIL:-}"
       BOOTSTRAP_ADMIN_PASSWORD: "${BOOTSTRAP_ADMIN_PASSWORD:-}"
+      COMPUTE_TARGETS: "${COMPUTE_TARGETS:-[]}"
+      COMPUTE_DENIED_NETWORKS: "${COMPUTE_DENIED_NETWORKS:-}"
+      COMPUTE_TIMEOUT_MS: "${COMPUTE_TIMEOUT_MS:-2000}"
+      COMPUTE_GPU_POLL_MS: "${COMPUTE_GPU_POLL_MS:-5000}"
+      COMPUTE_MODEL_POLL_MS: "${COMPUTE_MODEL_POLL_MS:-20000}"
+      COMPUTE_CONCURRENCY: "${COMPUTE_CONCURRENCY:-4}"
     restart: unless-stopped
     stop_grace_period: 20s
     depends_on:

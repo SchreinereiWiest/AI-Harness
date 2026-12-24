@@ -16,9 +16,11 @@ export type Database = ReturnType<typeof createDatabase>
 
 export async function checkDatabase(db: Database) {
   try {
-    // Eine erfolgreiche Abfrage bestätigt die Verbindung und beide Tabellen aus der Migration.
+    // Eine erfolgreiche Abfrage bestätigt die Verbindung und das lokale Harness-Schema.
     // Leere Tabellen sind bei einer frischen Installation gültig.
-    await db.$queryRaw`SELECT EXISTS (SELECT 1 FROM "User"), EXISTS (SELECT 1 FROM "Session")`
+    await db.$queryRaw`
+      SELECT EXISTS (SELECT 1 FROM "User"), EXISTS (SELECT 1 FROM "Session"), EXISTS (SELECT 1 FROM "ComputeNode")
+    `
     return true
   } catch {
     return false

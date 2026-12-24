@@ -55,6 +55,13 @@ spec:
           ports:
             - name: api
               containerPort: 5100
+          envFrom:
+            - configMapRef:
+                name: replace-compute-config
+                optional: true
+            - secretRef:
+                name: replace-compute-proxy-secrets
+                optional: true
           env:
             - name: APP_ORIGIN
               value: https://harness.example.invalid

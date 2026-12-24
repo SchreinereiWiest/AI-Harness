@@ -1,5 +1,6 @@
 import type {
-  ApiErrorResponse, HealthResponse, LoginInput, ReadinessResponse, SessionResponse,
+  ApiErrorResponse, ComputeNodeStatus, HealthResponse, LoginInput, NodeConfiguration, NodeInput,
+  NodeModels, ReadinessResponse, SessionResponse,
 } from '@ai-harness/shared'
 
 export class ApiError extends Error {
@@ -46,4 +47,16 @@ export const api = {
   }),
   signOut: () => request<void>('/auth/logout', { method: 'POST' }),
   adminAccess: (signal: AbortSignal) => request<SessionResponse>('/admin/access', { signal }),
+  compute: (signal: AbortSignal) => request<ComputeNodeStatus[]>('/compute/nodes', { signal }),
+  models: (signal: AbortSignal) => request<NodeModels[]>('/models', { signal }),
+  nodeConfigurations: (signal: AbortSignal) => request<NodeConfiguration[]>('/compute/nodes/configuration', { signal }),
+  saveNode: (input: NodeInput, id?: string) => request<NodeConfiguration>(
+    id ? `/compute/nodes/${encodeURIComponent(id)}` : '/compute/nodes',
+    {
+      method: id ? 'PUT' : 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    },
+  ),
+  checkNode: (id: string) => request<ComputeNodeStatus>(`/compute/nodes/${encodeURIComponent(id)}/check`, { method: 'POST' }),
 }

@@ -35,3 +35,8 @@ export interface ApiErrorResponse {
     requestId: string
   }
 }
+
+export type {
+  BackendKind, ComputeNodeStatus, GpuReading, GpuSensors, GpuState, ModelDeployment, NodeConfiguration,
+  NodeInput, NodeModels, NodeReference, ServiceCheck, ServiceState,
+} from './compute.js'

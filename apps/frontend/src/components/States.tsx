@@ -10,6 +10,11 @@ const errorMessages: Record<string, string> = {
   TOO_MANY_ATTEMPTS: 'Zu viele Anmeldeversuche. Versuche es später erneut.',
   DATABASE_UNAVAILABLE: 'Die Datenbank ist gerade nicht erreichbar.',
   ORIGIN_FORBIDDEN: 'Die aufgerufene Adresse stimmt nicht mit der konfigurierten Anwendungsadresse überein.',
+  INVALID_COMPUTE_NODE: 'Prüfe den Namen und die Endpunkte der Compute-Node.',
+  COMPUTE_TARGET_BLOCKED: 'Die konfigurierten Endpunkte benötigen eine Betreiberfreigabe in der Allowlist.',
+  COMPUTE_NODE_CHANGED: 'Die Node wurde parallel geändert. Lade die Verwaltung neu und versuche es erneut.',
+  COMPUTE_NODE_DISABLED: 'Aktiviere die Node vor dem Verbindungstest.',
+  COMPUTE_NODE_NOT_FOUND: 'Diese Node ist nicht mehr in der Registry vorhanden.',
 }
 
 export function ErrorState({ error, retry }: { error: unknown; retry?: () => void }) {

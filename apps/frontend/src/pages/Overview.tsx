@@ -2,6 +2,7 @@ import { Database, RefreshCw, Server } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import type { HealthResponse, ReadinessResponse } from '@ai-harness/shared'
 import { api } from '../api'
+import { ComputeOverview } from '../components/ComputeOverview'
 import { ErrorState, LoadingState } from '../components/States'
 
 type Status = 'up' | 'down' | 'unknown'
@@ -71,6 +72,7 @@ export function Overview() {
         </div>
       )}
       {readiness?.status === 'rejected' && <ErrorState error={readiness.reason} retry={refresh} />}
+      <ComputeOverview />
     </>
   )
 }

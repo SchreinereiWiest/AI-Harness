@@ -3,8 +3,11 @@ import { AuthProvider } from './auth/AuthProvider'
 import { useAuth } from './auth/context'
 import { AppShell } from './components/AppShell'
 import { EmptyState, ErrorState, LoadingState } from './components/States'
-import { areas } from './navigation'
+import { placeholders } from './navigation'
+import { Compute } from './pages/Compute'
+import { Integrations } from './pages/Integrations'
 import { Login } from './pages/Login'
+import { Models } from './pages/Models'
 import { Overview } from './pages/Overview'
 import { Settings } from './pages/Settings'
 
@@ -35,8 +38,11 @@ export default function App() {
           <Route element={<ProtectedRoutes />}>
             <Route element={<AppShell />}>
               <Route index element={<Overview />} />
+              <Route path="/compute" element={<Compute />} />
+              <Route path="/modelle" element={<Models />} />
+              <Route path="/integrationen" element={<Integrations />} />
               <Route path="/einstellungen" element={<Settings />} />
-              {areas.map(({ to, label }) => (
+              {placeholders.map(({ to, label }) => (
                 <Route key={to} path={to} element={
                   <>
                     <div className="page-heading"><h1>{label}</h1></div>

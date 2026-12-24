@@ -3,10 +3,14 @@ import { readConfig } from './config.js'
 import { createDatabase } from './db/client.js'
 import { log } from './logging.js'
 import { AdminBootstrapError, bootstrapAdmin } from './modules/auth/bootstrap.js'
+import { readComputeConfig } from './modules/compute/config.js'
+import { createCompute } from './modules/compute/index.js'
 
 async function start() {
   const config = readConfig()
+  const computeConfig = readComputeConfig()
   const db = createDatabase(config.DATABASE_URL)
+  const compute = createCompute(db, computeConfig)
   try {
     // Bei aktiviertem Bootstrap steht das erste Administratorkonto schon beim HTTP-Start bereit.
     const bootstrap = await bootstrapAdmin(db)
@@ -17,14 +21,16 @@ async function start() {
   }
 
   let stopping = false
-  const app = createApp(config, db, () => stopping)
+  const app = createApp(config, db, () => stopping, compute)
   const server = app.listen(config.PORT, config.HOST, () => {
+    compute.monitor.start()
     log('info', 'server_listening', { port: config.PORT })
   })
 
   function stop(exitCode = 0) {
     if (stopping) return
     stopping = true
+    const pollingStopped = compute.monitor.stop()
     log('info', 'server_stopping')
     // Die Frist begrenzt das Herunterfahren auch bei hängenden Anfragen.
     const timeout = setTimeout(() => {
@@ -35,6 +41,7 @@ async function start() {
     // Laufende HTTP-Anfragen dürfen ihre Datenbankzugriffe vor dem Trennen abschließen.
     server.close(async () => {
       try {
+        await pollingStopped
         await db.$disconnect()
         process.exitCode = exitCode
       } catch {
