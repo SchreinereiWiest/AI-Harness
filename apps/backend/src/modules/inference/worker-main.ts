@@ -1,0 +1,58 @@
+import express from 'express'
+import { createTargetClient } from '../../adapters/compute/transport.js'
+import { createOllamaInference } from '../../adapters/compute/inference.js'
+import { loadEnv, readDatabaseUrl } from '../../config.js'
+import { checkDatabase, createDatabase } from '../../db/client.js'
+import { log } from '../../logging.js'
+import { readComputeConfig } from '../compute/config.js'
+import { createCompute } from '../compute/index.js'
+import { createJobStore } from './store.js'
+import { readInferenceConfig } from './validation.js'
+import { createWorker } from './worker.js'
+
+function start() {
+  loadEnv()
+  const databaseUrl = readDatabaseUrl()
+  const config = readInferenceConfig()
+  const monitoring = readComputeConfig()
+  const db = createDatabase(databaseUrl)
+  const compute = createCompute(db, monitoring)
+  const client = createTargetClient(monitoring.policy, monitoring.COMPUTE_TIMEOUT_MS)
+  const worker = createWorker(createJobStore(db, config), compute, createOllamaInference(client, config), config)
+  const app = express()
+  app.disable('x-powered-by')
+  let stopping = false
+  app.get('/health', (_req, res) => res.sendStatus(200))
+  app.get('/ready', async (_req, res) => res.sendStatus(!stopping && await checkDatabase(db, true) ? 200 : 503))
+  const server = app.listen(5101, '0.0.0.0', () => {
+    compute.monitor.start()
+    worker.start()
+    log('info', 'inference_worker_started')
+  })
+  async function stop(code: number) {
+    if (stopping) return
+    stopping = true
+    server.close()
+    const deadline = setTimeout(() => process.exit(1), 18_000).unref()
+    try {
+      await Promise.all([worker.stop(), compute.monitor.stop()])
+      await db.$disconnect()
+      process.exitCode = code
+    } catch {
+      process.exitCode = 1
+      log('error', 'inference_worker_shutdown_failed')
+    } finally {
+      clearTimeout(deadline)
+    }
+  }
+  server.once('error', () => { void stop(1) })
+  process.once('SIGINT', () => { void stop(0) })
+  process.once('SIGTERM', () => { void stop(0) })
+}
+
+try {
+  start()
+} catch {
+  log('error', 'inference_worker_configuration_invalid')
+  process.exitCode = 1
+}

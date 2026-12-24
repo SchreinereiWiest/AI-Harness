@@ -272,3 +272,24 @@ details summary { cursor: pointer; }
 .kpi-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr)); }
 .kpi-grid dd { font-size: 1.4rem; font-weight: 680; }
 .text-link { color: var(--accent); text-decoration: underline; text-underline-offset: .15em; font-weight: 600; }
+
+.inference-controls {
+  display: grid;
+  gap: .75rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  margin-block: .6rem;
+}
+.node-form select, .node-form textarea {
+  width: 100%;
+  min-width: 0;
+  padding: .5rem .65rem;
+  color: var(--text);
+  background: var(--canvas);
+  border: 1px solid var(--border);
+  border-radius: .5rem;
+}
+.node-form textarea { resize: vertical; }
+.inference-parameters { margin-block: .5rem; border-top: 1px solid var(--border); padding-top: .55rem; }
+.response-panel { margin-block: 1rem; }
+.inference-output { white-space: pre-wrap; overflow-wrap: anywhere; padding-top: .75rem; }
+.job-events { margin-top: .75rem; color: var(--muted); font-size: .85rem; }

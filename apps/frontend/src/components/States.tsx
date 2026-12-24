@@ -3,6 +3,16 @@ import type { ReactNode } from 'react'
 import { ApiError } from '../api'
 
 const errorMessages: Record<string, string> = {
+  INVALID_INFERENCE_INPUT: 'Prüfe Aufgabentyp, Eingabelänge, Kontext und Ausgabelimit.',
+  INFERENCE_QUEUE_FULL: 'Die Warteschlange ist voll. Warte, bis Aufträge abgeschlossen sind.',
+  IDEMPOTENCY_CONFLICT: 'Dieser Auftragsschlüssel wurde bereits verwendet.',
+  MODEL_NOT_ELIGIBLE: 'Modell, Aufgabentyp oder Parameter sind für die Node nicht freigegeben.',
+  INFERENCE_TARGET_BLOCKED: 'Der HTTPS-Endpunkt benötigt eine eigene Freigabe mit serverseitiger Secret-Referenz.',
+  INFERENCE_STREAM_LIMIT: 'Für dieses Konto sind bereits mehrere Auftragsansichten geöffnet.',
+  INFERENCE_ACTIVE: 'Der Auftrag ist noch aktiv.',
+  INFERENCE_RETRY_UNAVAILABLE: 'Die ursprüngliche Eingabe ist für einen erneuten Auftrag nicht verfügbar.',
+  RECONCILIATION_BLOCKED: 'Für den Abgleich brauchst du eine Node in Wartung mit frischen Messwerten im Leerlauf.',
+  INFERENCE_JOB_NOT_FOUND: 'Dieser Auftrag ist für dein Konto nicht verfügbar.',
   INVALID_LOGIN: 'Prüfe deine E-Mail-Adresse und dein Passwort.',
   INVALID_CREDENTIALS: 'E-Mail-Adresse oder Passwort ist falsch.',
   SESSION_REQUIRED: 'Deine Sitzung ist abgelaufen. Melde dich erneut an.',

@@ -1,0 +1,64 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-harness-worker
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ai-harness-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ai-harness-worker
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 22
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: worker
+          image: registry.example.invalid/ai-harness/backend:replace-me
+          command: ["node", "dist/src/modules/inference/worker-main.js"]
+          ports:
+            - name: health
+              containerPort: 5101
+          envFrom:
+            - configMapRef:
+                name: replace-compute-config
+                optional: true
+            - secretRef:
+                name: replace-compute-proxy-secrets
+                optional: true
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: replace-runtime-db-secret
+                  key: DATABASE_URL
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: health
+            timeoutSeconds: 4
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: health
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: '1'
+              memory: 384Mi

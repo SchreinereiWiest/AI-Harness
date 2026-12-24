@@ -40,3 +40,9 @@ export type {
   BackendKind, ComputeNodeStatus, GpuReading, GpuSensors, GpuState, ModelDeployment, NodeConfiguration,
   NodeInput, NodeModels, NodeReference, ServiceCheck, ServiceState,
 } from './compute.js'
+
+export type {
+  ChatMessage, InferenceModel, InferenceOption, InferenceOverview, InferenceRequest,
+  JobEvent, JobKind, JobResult, JobStatus, JobUsage, JobView, ModelPolicy,
+  NodeInferencePolicy, NodeInferenceStatus,
+} from './inference.js'

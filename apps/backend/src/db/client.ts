@@ -14,13 +14,14 @@ export function createDatabase(databaseUrl: string) {
 
 export type Database = ReturnType<typeof createDatabase>
 
-export async function checkDatabase(db: Database) {
+export async function checkDatabase(db: Database, inference = false) {
   try {
     // Eine erfolgreiche Abfrage bestätigt die Verbindung und das lokale Harness-Schema.
     // Leere Tabellen sind bei einer frischen Installation gültig.
     await db.$queryRaw`
       SELECT EXISTS (SELECT 1 FROM "User"), EXISTS (SELECT 1 FROM "Session"), EXISTS (SELECT 1 FROM "ComputeNode")
     `
+    if (inference) await db.$queryRaw`SELECT EXISTS (SELECT 1 FROM "InferenceJob")`
     return true
   } catch {
     return false

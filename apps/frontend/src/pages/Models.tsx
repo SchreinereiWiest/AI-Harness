@@ -1,6 +1,7 @@
 import { RefreshCw } from 'lucide-react'
 import { useState } from 'react'
-import type { ModelDeployment } from '@ai-harness/shared'
+import { Link } from 'react-router-dom'
+import type { InferenceOption, ModelDeployment } from '@ai-harness/shared'
 import { api } from '../api'
 import { bytes } from '../components/computeFormatting'
 import { ServiceFacts } from '../components/ComputeStatus'
@@ -11,7 +12,7 @@ const loadLabels: Record<ModelDeployment['loadState'], string> = {
   loaded: 'Geladen', unloaded: 'Nicht geladen', unknown: 'Ladezustand unbekannt',
 }
 
-function ModelDetails({ model }: { model: ModelDeployment }) {
+function ModelDetails({ model, option }: { model: ModelDeployment; option?: InferenceOption }) {
   return (
     <details className="model-row">
       <summary>
@@ -29,7 +30,12 @@ function ModelDetails({ model }: { model: ModelDeployment }) {
         <div><dt>Quantisierung</dt><dd>{model.quantization ?? 'N/A'}</dd></div>
         <div><dt>Fähigkeiten</dt><dd>{model.capabilities?.join(', ') || 'N/A'}</dd></div>
         <div><dt>Digest</dt><dd>{model.digest ?? 'N/A'}</dd></div>
+        <div><dt>Inferenz</dt><dd>{option?.available ? 'Ausführbar' : option?.policy ? 'Derzeit nicht ausführbar' : 'Nicht freigegeben'}</dd></div>
+        <div><dt>VRAM-Schätzung</dt><dd>{option?.policy?.memoryMiB ? `${option.policy.memoryMiB} MiB` : 'N/A'}</dd></div>
       </dl>
+      {option?.policy && <Link className="text-link" to={`/assistant?${new URLSearchParams({
+        node: option.model.nodeId, model: option.model.name,
+      })}`}>Im Assistant öffnen</Link>}
     </details>
   )
 }
@@ -39,6 +45,9 @@ export function Models() {
   const [search, setSearch] = useState('')
   const [loadFilter, setLoadFilter] = useState('')
   const { data, error, loading, refresh } = usePolling(api.models, 5000)
+  const { data: options } = usePolling(api.inferenceOptions, 8000)
+  const inferenceKey = (node: string, model: string) => JSON.stringify([node, model])
+  const policies = new Map(options?.map((option) => [inferenceKey(option.model.nodeId, option.model.name), option]))
   const searchTerm = search.trim().toLocaleLowerCase('de-DE')
   const hasModelFilter = Boolean(loadFilter || searchTerm)
   const groups = data?.filter(({ node }) => !nodeFilter || node.id === nodeFilter).map((group) => ({
@@ -87,7 +96,7 @@ export function Models() {
             </div>
             {models.length === 0 && <p>{catalog.state === 'reachable' && running.state === 'reachable' && !catalog.stale && !running.stale
               ? 'Auf dieser Node wurden keine Modelle gemeldet.' : 'Für diese Node liegen keine Modelldaten vor.'}</p>}
-            {models.map((model) => <ModelDetails key={JSON.stringify([model.name, model.digest, model.installed])} model={model} />)}
+            {models.map((model) => <ModelDetails key={JSON.stringify([model.name, model.digest, model.installed])} model={model} option={policies.get(inferenceKey(node.id, model.name))} />)}
           </section>
         ))}
       </div>

@@ -1,6 +1,6 @@
 import type {
   ApiErrorResponse, ComputeNodeStatus, HealthResponse, LoginInput, NodeConfiguration, NodeInput,
-  NodeModels, ReadinessResponse, SessionResponse,
+  NodeModels, ReadinessResponse, SessionResponse, InferenceOption, InferenceOverview, InferenceRequest, JobView, JobResult,
 } from '@ai-harness/shared'
 
 export class ApiError extends Error {
@@ -36,7 +36,28 @@ async function request<T>(
   return json as T
 }
 
+const inferenceJob = (id: string) => `/inference/jobs/${encodeURIComponent(id)}`
+
 export const api = {
+  inferenceOptions: (signal: AbortSignal) => request<InferenceOption[]>('/inference/options', { signal }),
+  inferenceOverview: (signal: AbortSignal) => request<InferenceOverview>('/inference/overview', { signal }),
+  inferenceJobs: (signal: AbortSignal) => request<JobView[]>('/inference/jobs', { signal }),
+  jobResult: (id: string, signal?: AbortSignal) => request<JobResult>(`${inferenceJob(id)}/result`, { signal }),
+  jobStream: (id: string) => `/api${inferenceJob(id)}/events`,
+  startJob: (input: InferenceRequest, key: string) => request<JobView>('/inference/jobs', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+    body: JSON.stringify(input),
+  }),
+  cancelJob: (id: string) => request<JobView>(`${inferenceJob(id)}/cancel`, { method: 'POST' }),
+  retryJob: (id: string, key: string) => request<JobView>(`${inferenceJob(id)}/retry`, {
+    method: 'POST', headers: { 'Idempotency-Key': key },
+  }),
+  eraseJob: (id: string) => request<void>(`${inferenceJob(id)}/result`, { method: 'DELETE' }),
+  reconcileNode: (id: string) => request<void>(`/inference/nodes/${encodeURIComponent(id)}/reconcile`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ confirmedIdle: true }),
+  }),
   health: (signal: AbortSignal) => request<HealthResponse>('/health', { signal }),
   readiness: (signal: AbortSignal) => request<ReadinessResponse>('/ready', { signal }, 503),
   session: (signal?: AbortSignal) => request<SessionResponse>('/auth/session', { signal }),

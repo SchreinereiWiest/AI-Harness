@@ -1,3 +1,5 @@
+import { Link } from 'react-router-dom'
+import { usePolling } from '../hooks/usePolling'
 import { Database, RefreshCw, Server } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import type { HealthResponse, ReadinessResponse } from '@ai-harness/shared'
@@ -26,6 +28,7 @@ function StatusCard({ title, status, icon, children }: {
 type Checks = [PromiseSettledResult<HealthResponse>, PromiseSettledResult<ReadinessResponse>]
 
 export function Overview() {
+  const { data: inference } = usePolling(api.inferenceOverview, 7000)
   const [attempt, setAttempt] = useState(0)
   const [checks, setChecks] = useState<Checks>()
 
@@ -73,6 +76,16 @@ export function Overview() {
       )}
       {readiness?.status === 'rejected' && <ErrorState error={readiness.reason} retry={refresh} />}
       <ComputeOverview />
+      <section className="panel node-panel overview-compute">
+        <div className="section-title"><h2>Inferenzaufträge</h2><Link to="/aufgaben" className="text-link">Aufgaben öffnen</Link></div>
+        {inference && <dl className="kpi-grid">
+          <div><dt>Laufend</dt><dd>{inference.running}</dd></div>
+          <div><dt>Wartend</dt><dd>{inference.waiting}</dd></div>
+          <div><dt>Abgeschlossen</dt><dd>{inference.finished}</dd></div>
+          <div><dt>Fehler</dt><dd>{inference.errors}</dd></div>
+          <div><dt>Verfügbare Inferenz-Nodes</dt><dd>{inference.nodes.filter((node) => node.admissible).length}</dd></div>
+        </dl>}
+      </section>
     </>
   )
 }

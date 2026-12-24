@@ -28,9 +28,13 @@ export function createAuth(config: Config, repository: AuthRepository) {
     return value && /^[A-Za-z0-9_-]{43}$/.test(value) ? value : undefined
   }
 
-  const requireSession: RequestHandler = async (req, res, next) => {
+  async function resolveSession(req: Request) {
     const token = sessionToken(req)
-    const user = token ? await repository.findSessionUser(token) : undefined
+    return token ? repository.findSessionUser(token) : undefined
+  }
+
+  const requireSession: RequestHandler = async (req, res, next) => {
+    const user = await resolveSession(req)
     if (!user) throw new ApiError(401, 'SESSION_REQUIRED', 'Sign in to continue.')
     res.locals.user = user
     next()
@@ -85,5 +89,5 @@ export function createAuth(config: Config, repository: AuthRepository) {
     res.clearCookie(cookieName, cookie).status(204).end()
   })
 
-  return { router, requireSession, requireRole, sendSession }
+  return { router, requireSession, requireRole, sendSession, resolveSession }
 }

@@ -76,6 +76,20 @@ docker compose run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
 
 Auf Systemen ohne passende native Prisma-Engine, etwa NixOS, stellt der Debian-basierte Backend-Container die unterstützte Umgebung für Generierung, Migrationen und Tests bereit. Optional kann die Host-CLI über `PRISMA_SCHEMA_ENGINE_BINARY` eine kompatible lokale Engine erhalten.
 
+## Images auf GitHub veröffentlichen
+
+`./build.sh` baut die Produktionstargets von Frontend und Backend mit Docker Buildx aus dem Repository-Root. Das Skript lädt die beiden Images in den lokalen Docker-Daemon und veröffentlicht sie anschließend in der GitHub Container Registry.
+
+Melde dich für die Veröffentlichung mit einem GitHub-Konto an, das Pakete in der Organisation veröffentlichen darf. Für die Anmeldung über Docker benötigt dein klassischer persönlicher Zugriffstoken den Scope `write:packages`. Gib den Token bei der Passwortabfrage ein. [GitHub Container Registry](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
+
+```bash
+docker login ghcr.io
+./build.sh
+```
+
+- `ghcr.io/schreinereiwiest/ai-harness/frontend:latest`
+- `ghcr.io/schreinereiwiest/ai-harness/backend:latest`
+
 ## Kubernetes
 
 Die generischen [Anwendungs-](infrastructure/kubernetes/app.yaml) und [Migrationsvorlagen](infrastructure/kubernetes/migration-job.yaml) orientieren sich an der autorisierten CarpentersProduction-Referenz. Ein Pod enthält Frontend und Backend, ein ClusterIP-Service bietet zwei Ports und der bestehende Traefik-Ingress routet die Präfixe `/` und `/api` unter einer gemeinsamen TLS-Origin. Die Container verwenden getrennte UIDs, schreibgeschützte Root-Dateisysteme, Probes und Ressourcenangaben. Nginx liefert die statische SPA auf dem nicht privilegierten Port 8080 aus. Der Service stellt sie auf Port 80 bereit.
@@ -140,3 +154,88 @@ Die lokalen Tests verwenden Mock-Ollama und einen Mock-Exporter. Bei der M1-Live
 ## Grenzen von M1
 
 Der Browser ruft ausschließlich die Harness-API auf. Die Modelle werden auf der Compute-Node verwaltet. Assistant, Aufgaben und Agents bleiben als künftige Routen sichtbar. Modell-Routing, Inferenz, Voice und Workflows sind spätere Schritte.
+
+## M2 – Inferenz und Aufträge
+
+Der **Assistant** bietet Chat mit begrenztem Verlauf und Text-Embeddings. Aufträge bleiben nach einem Seitenwechsel in **Aufgaben** sichtbar. Die API nimmt sie mit HTTP 202 und einem UUID-Header `Idempotency-Key` an. Derselbe Schlüssel für dieselbe Eingabe liefert denselben Auftrag. Ein bewusster Retry verwendet einen neuen Schlüssel und vermerkt den vorherigen Auftrag. Der SSE-Stream über `GET /api/inference/jobs/:id/events` liefert begrenzte Text-Snapshots mit fortlaufender Revision. Beim Neuverbinden ersetzt der Snapshot den vorhandenen Text.
+
+| Route | Verwendung |
+| --- | --- |
+| `GET /api/inference/options` | Modellreferenzen, erlaubte Aufgabentypen und Parameter |
+| `POST /api/inference/jobs` | Chat oder Embedding einreihen |
+| `GET /api/inference/jobs`, `GET /api/inference/jobs/:id` | Auftragsmetadaten und Status |
+| `GET /api/inference/jobs/:id/result`, `GET /api/inference/jobs/:id/events` | Ergebnis oder SSE-Stream für den Eigentümer |
+| `POST /api/inference/jobs/:id/cancel`, `POST /api/inference/jobs/:id/retry` | Abbruch oder bewusstes erneutes Einreihen |
+| `DELETE /api/inference/jobs/:id/result` | Eingabe und Ausgabe eines eigenen abgeschlossenen Auftrags löschen |
+
+Administratoren sehen Betriebsmetadaten und können Aufträge abbrechen. Privater Inhalt und Wiederholung stehen dem Eigentümer zur Verfügung. Nutzdaten laufen nach `INFERENCE_RETENTION_HOURS` ab. Metadaten und Routingentscheidungen bleiben nachvollziehbar. Eingereihte Aufträge haben eine maximale Wartezeit von standardmäßig drei Minuten. Bei voller Queue antwortet die API mit HTTP 429. Pro Benutzer sind acht aktive oder wartende Aufträge und insgesamt 200 möglich. Interaktive Chats erhalten bei der Auswahl einen begrenzten Zeitvorsprung vor Embeddings.
+
+### Freigabe und Ressourcen
+
+Die zusätzlichen Inferenzdaten werden in **Integrationen** je Node gepflegt. Die folgende Beispielrichtlinie enthält den geschätzten Bedarf in MiB für den maximal freigegebenen Kontext.
+
+```json
+[
+  {
+    "name": "local-model:latest",
+    "kinds": ["CHAT"],
+    "maxContext": 4096,
+    "memoryMiB": 5500,
+    "residentMiB": 1500
+  }
+]
+```
+
+`memoryMiB` ist der geschätzte VRAM-Bedarf einschließlich Modellgewichten und Laufzeitspeicher bei `maxContext`. `residentMiB` kann bei bereits geladenem Modell den zusätzlichen Bedarf für Kontext und Laufzeit angeben. Ohne diese Angabe rechnet der Worker mit der Gesamtschätzung. Bestätigte Modellfähigkeiten werden über `kinds` und gegebenenfalls `thinking` freigegeben. Ein optionaler `digest` bindet die Richtlinie an eine bestimmte Modellversion. Der Worker plant auf Node-Ebene und zieht aktive Reservierungen plus Sicherheitsreserve vom gemeldeten freien VRAM der am besten geeigneten einzelnen GPU ab. Für einen ausdrücklich genehmigten manuellen Test ohne Schätzung kann eine Modellrichtlinie `exclusiveTest` verwenden. Der Modus setzt frische, weitgehend freie GPUs und eine leere Node voraus und blockiert parallele Aufträge.
+
+Manuelles Routing bleibt bei der ausgewählten Node. Automatisches Routing berücksichtigt Deployments mit gleichem Modellnamen und bestätigtem Digest. Fehlt der Digest, bleibt der Auftrag auf der Referenz-Node. Frische Telemetrie, passende Policy und Kapazität gehen der Präferenz für ein geladenes Modell voraus. Der Betreiber richtet den zugelassenen Ollama-Dienst GPU-gebunden ein. Ollama verwaltet selbst die Ausführung und Speicherverteilung. Der Harness disponiert ausschließlich über überprüfte GPU-Kapazität.
+
+### Inferenz-Proxy und Betrieb
+
+M1 behält seine eigenen Ziele. Inferenz erhält in der privaten `.env` oder ConfigMap eine separate HTTPS-Freigabe vom Typ `inference` mit einem Bearer-Token aus einer serverseitigen Variable. Das Beispiel ergänzt einen Eintrag in `COMPUTE_TARGETS`.
+
+```json
+{"service":"inference","url":"https://compute.example.test:8443","addresses":["192.0.2.10"],"tokenEnv":"COMPUTE_SECRET_INFERENCE"}
+```
+
+Das Secret ist für API und Worker verfügbar. Für Compose eignet sich die ignorierte `.env.compute-secrets`. Eine interne CA wird als schreibgeschützte PEM-Datei an beide Rollen gemountet. `NODE_EXTRA_CA_CERTS` verweist auf den Containerpfad. Die Ziel-IP bleibt fest an den Allowlist-Eintrag gebunden und der TLS-Hostname muss zum Zertifikat passen.
+
+Ollama kann auf der Node auf Loopback lauschen. Ein separater, intern erreichbarer Caddy-Listener mit Betreiberzertifikat schützt die aktiven Pfade. `HARNESS_INFERENCE_TOKEN` steht als eigener zufälliger Hex-Token im privaten Caddy-Dienst-Environment. Der Betreiber beschränkt die Firewall auf den bekannten Harness-Egress. Das Beispiel verwendet Platzhalter.
+
+```caddyfile
+https://compute.example.test:8443 {
+  tls /run/credentials/inference-cert.pem /run/credentials/inference-key.pem
+
+  @inference {
+    method POST
+    path /api/chat /api/embed
+    header Authorization "Bearer {$HARNESS_INFERENCE_TOKEN}"
+  }
+
+  handle @inference {
+    reverse_proxy 127.0.0.1:11434 {
+      header_up -Authorization
+      flush_interval 100ms
+      transport http {
+        dial_timeout 4s
+        response_header_timeout 30s
+        read_timeout 3m
+      }
+    }
+  }
+
+  respond 403
+}
+```
+
+Für den Egress- und Zertifikatstest im Entwicklungs-Worker eignet sich `openssl s_client -connect compute.example.test:8443 -servername compute.example.test -CAfile /run/ca/compute.pem -verify_return_error -brief </dev/null`. Der Test sendet keinen Inferenzauftrag.
+
+Die Verbindung, die Leseinaktivität und die gesamte Joblaufzeit haben getrennte Fristen. Die Voreinstellungen sind vier Sekunden, 30 Sekunden und drei Minuten. Für absichtlich lange Inferenz werden die Backend- und Caddy-Fristen gemeinsam abgestimmt. Traefik leitet Same-Origin-SSE über die bestehende API-Route weiter. Der API-Stream sendet Keepalives und verbindet sich regelmäßig neu. Bei zusätzlichen Middleware-Regeln bleibt die Inferenzroute für inkrementelle Übertragung geeignet. [Caddy Reverse Proxy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy) · [Ollama Chat](https://docs.ollama.com/api/chat) · [Ollama Embeddings](https://docs.ollama.com/api/embed)
+
+Compose startet einen separaten Worker im privaten Anwendungs- und Egress-Netz. Kubernetes verwendet dasselbe Backend-Produktionsimage im [Worker-Deployment](infrastructure/kubernetes/worker.yaml) ohne Service oder Ingress. Die Worker-Rolle lässt sich auch als `node dist/src/modules/inference/worker-main.js` ausführen. API und Worker betreiben je einen begrenzten M1-Monitor. Der Worker verwendet seinen eigenen frischen Cache für die Admission. PostgreSQL koordiniert Claims, Leases und Reservierungen zwischen allen Workern. Der Migrationsjob läuft vor der Aktualisierung von API und Worker.
+
+Ein Abbruch oder Lease-Verlust nach möglichem Dispatch kann Provider-Last hinterlassen. Die betreffende Node bleibt dann blockiert. Ein Administrator setzt sie auf Wartung, bestätigt am Provider das Ende der Ausführung und gibt die Reservierung in Integrationen nach einem Telemetriecheck frei. Benachbarte Jobs werden nicht automatisch neu ausgelöst. Die API bleibt bei fehlendem Worker und unerreichbaren Nodes verfügbar.
+
+### Abnahme mit Testdaten
+
+`pnpm test` deckt Mock-Provider und Protokollregeln ab. Mit `TEST_DATABASE_URL` für eine separate migrierte PostgreSQL-Instanz laufen zusätzlich Claims, Reservierungen, Ownership, SSE, Abbruch und Retention. Die manuelle Live-Abnahme erfolgt durch den Betreiber nach der gesicherten Node-Freigabe und mit nicht vertraulichen Testeingaben. Im Assistant einen Chat streamen, einen zweiten Auftrag einreihen und einen wartenden Auftrag abbrechen. Ein freigegebenes Embedding-Modell anschließend mit einem kurzen Text prüfen. Dazu Zuordnung, Timing und GPU-Telemetrie neben dem Auftrag kontrollieren.

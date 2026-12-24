@@ -10,7 +10,7 @@ export function createCompute(db: Database, config = readComputeConfig()) {
   const registry = createRegistry(db, config.policy)
   const client = createTargetClient(config.policy, config.COMPUTE_TIMEOUT_MS)
   const monitor = createComputeMonitor(registry.list, createOllamaAdapter(client), createNvidiaAdapter(client), config)
-  return { registry, monitor }
+  return { registry, monitor, policy: config.policy }
 }
 
 export type ComputeModule = ReturnType<typeof createCompute>

@@ -20,6 +20,20 @@ x-backend: &backend
     - ./apps/backend/prisma7.config.ts:/workspace/apps/backend/prisma7.config.ts:ro
     - ./packages/shared/src:/workspace/packages/shared/src:ro
 
+x-compute-env: &compute-environment
+  COMPUTE_TARGETS: "${COMPUTE_TARGETS:-[]}"
+  COMPUTE_DENIED_NETWORKS: "${COMPUTE_DENIED_NETWORKS:-}"
+  COMPUTE_TIMEOUT_MS: "${COMPUTE_TIMEOUT_MS:-2000}"
+  COMPUTE_GPU_POLL_MS: "${COMPUTE_GPU_POLL_MS:-5000}"
+  COMPUTE_MODEL_POLL_MS: "${COMPUTE_MODEL_POLL_MS:-20000}"
+  COMPUTE_CONCURRENCY: "${COMPUTE_CONCURRENCY:-4}"
+  INFERENCE_CONNECT_MS: "${INFERENCE_CONNECT_MS:-4000}"
+  INFERENCE_IDLE_MS: "${INFERENCE_IDLE_MS:-30000}"
+  INFERENCE_TOTAL_MS: "${INFERENCE_TOTAL_MS:-180000}"
+  INFERENCE_QUEUE_MS: "${INFERENCE_QUEUE_MS:-180000}"
+  INFERENCE_RETENTION_HOURS: "${INFERENCE_RETENTION_HOURS:-48}"
+  INFERENCE_WORKER_SLOTS: "${INFERENCE_WORKER_SLOTS:-2}"
+
 services:
   frontend:
     build:
@@ -60,16 +74,10 @@ services:
       - path: "${COMPUTE_SECRETS_FILE:-.env.compute-secrets}"
         required: false
     environment:
-      <<: *backend-environment
+      <<: [*backend-environment, *compute-environment]
       BOOTSTRAP_ADMIN: "${BOOTSTRAP_ADMIN:-false}"
       BOOTSTRAP_ADMIN_EMAIL: "${BOOTSTRAP_ADMIN_EMAIL:-}"
       BOOTSTRAP_ADMIN_PASSWORD: "${BOOTSTRAP_ADMIN_PASSWORD:-}"
-      COMPUTE_TARGETS: "${COMPUTE_TARGETS:-[]}"
-      COMPUTE_DENIED_NETWORKS: "${COMPUTE_DENIED_NETWORKS:-}"
-      COMPUTE_TIMEOUT_MS: "${COMPUTE_TIMEOUT_MS:-2000}"
-      COMPUTE_GPU_POLL_MS: "${COMPUTE_GPU_POLL_MS:-5000}"
-      COMPUTE_MODEL_POLL_MS: "${COMPUTE_MODEL_POLL_MS:-20000}"
-      COMPUTE_CONCURRENCY: "${COMPUTE_CONCURRENCY:-4}"
     restart: unless-stopped
     stop_grace_period: 20s
     depends_on:
@@ -96,6 +104,29 @@ services:
       - "traefik.http.routers.${COMPOSE_PROJECT_NAME:-ai-harness}-api.priority=100"
       - "traefik.http.routers.${COMPOSE_PROJECT_NAME:-ai-harness}-api.service=${COMPOSE_PROJECT_NAME:-ai-harness}-api"
       - "traefik.http.services.${COMPOSE_PROJECT_NAME:-ai-harness}-api.loadbalancer.server.port=5100"
+
+  worker:
+    <<: *backend
+    env_file:
+      - path: "${COMPUTE_SECRETS_FILE:-.env.compute-secrets}"
+        required: false
+    environment:
+      <<: [*backend-environment, *compute-environment]
+    command: ["sh", "-c", "pnpm db:generate && exec ./node_modules/.bin/tsx watch src/modules/inference/worker-main.ts"]
+    restart: unless-stopped
+    stop_grace_period: 22s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    networks: [application, compute-egress]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5101/ready').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 10s
+      timeout: 4s
+      retries: 5
+      start_period: 20s
 
   migrate:
     <<: *backend
@@ -129,6 +160,7 @@ networks:
     name: "${HARNESS_TRAEFIK_NETWORK:-traefik-proxy}"
   application:
     internal: true
+  compute-egress:
 
 volumes:
   postgres-data:

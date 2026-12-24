@@ -1,10 +1,10 @@
 import { BlockList, isIP } from 'node:net'
 import { z } from 'zod'
 
-export type TargetService = 'ollama' | 'telemetry'
+export type TargetService = 'ollama' | 'telemetry' | 'inference'
 
 const ruleSchema = z.strictObject({
-  service: z.enum(['ollama', 'telemetry']),
+  service: z.enum(['ollama', 'telemetry', 'inference']),
   url: z.string().max(512),
   addresses: z.array(z.string()).min(1).max(16),
   tokenEnv: z.string().regex(/^COMPUTE_SECRET_[A-Z0-9_]+$/).optional(),
@@ -85,6 +85,7 @@ export function createTargetPolicy(raw: unknown, additionalDenied: string[], env
       throw new Error('Target IP must match an approved address')
     }
     const token = rule.tokenEnv ? env[rule.tokenEnv] : undefined
+    if (rule.service === 'inference' && !rule.tokenEnv) throw new Error('Inference credentials required')
     if (rule.tokenEnv && (target.url.protocol !== 'https:' || !token || !/^[\x21-\x7e]{1,2048}$/.test(token))) {
       throw new Error('Invalid target credential configuration')
     }

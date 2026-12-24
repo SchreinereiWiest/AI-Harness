@@ -7,6 +7,7 @@ import { createAuth } from '../modules/auth/router.js'
 import type { ComputeModule } from '../modules/compute/index.js'
 import { createComputeRouter } from '../modules/compute/router.js'
 import { createModelsRouter } from '../modules/models/router.js'
+import { createInferenceRouter } from '../modules/inference/router.js'
 import { requireSameOrigin } from './middleware.js'
 
 export function createApiRouter(config: Config, db: Database, isShuttingDown: () => boolean, compute: ComputeModule) {
@@ -37,6 +38,7 @@ export function createApiRouter(config: Config, db: Database, isShuttingDown: ()
   // requireSession lädt den Benutzer. Danach prüft requireRole die Rolle aus der Datenbank.
   router.get('/admin/access', auth.requireSession, auth.requireRole('ADMIN'), auth.sendSession)
   router.use('/compute', createComputeRouter(compute.registry, compute.monitor, auth))
+  router.use('/inference', createInferenceRouter(db, compute, auth, isShuttingDown, config.APP_ORIGIN))
   router.use('/models', createModelsRouter(compute.registry, compute.monitor, auth))
   return router
 }

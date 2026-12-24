@@ -4,6 +4,8 @@ import { useAuth } from './auth/context'
 import { AppShell } from './components/AppShell'
 import { EmptyState, ErrorState, LoadingState } from './components/States'
 import { placeholders } from './navigation'
+import { Assistant } from './pages/Assistant'
+import { Tasks } from './pages/Tasks'
 import { Compute } from './pages/Compute'
 import { Integrations } from './pages/Integrations'
 import { Login } from './pages/Login'
@@ -38,6 +40,8 @@ export default function App() {
           <Route element={<ProtectedRoutes />}>
             <Route element={<AppShell />}>
               <Route index element={<Overview />} />
+              <Route path="/assistant" element={<Assistant />} />
+              <Route path="/aufgaben" element={<Tasks />} />
               <Route path="/compute" element={<Compute />} />
               <Route path="/modelle" element={<Models />} />
               <Route path="/integrationen" element={<Integrations />} />

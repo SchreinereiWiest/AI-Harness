@@ -1,3 +1,5 @@
+import type { NodeInferencePolicy } from './inference.js'
+
 export type BackendKind = 'OLLAMA'
 
 export interface NodeReference {
@@ -12,6 +14,7 @@ export interface NodeInput {
   enabled: boolean
   ollamaUrl: string
   telemetryUrl: string | null
+  inference?: NodeInferencePolicy
 }
 
 export interface NodeConfiguration extends NodeReference, NodeInput {

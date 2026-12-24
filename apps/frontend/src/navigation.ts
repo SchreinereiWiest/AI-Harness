@@ -5,12 +5,12 @@ import {
 export const overview = { to: '/', label: 'Übersicht', icon: LayoutDashboard }
 
 export const placeholders = [
-  { to: '/assistant', label: 'Assistant', icon: MessagesSquare },
-  { to: '/aufgaben', label: 'Aufgaben', icon: ListChecks },
   { to: '/agents', label: 'Agents', icon: Bot },
 ]
 
 const areas = [
+  { to: '/assistant', label: 'Assistant', icon: MessagesSquare },
+  { to: '/aufgaben', label: 'Aufgaben', icon: ListChecks },
   ...placeholders,
   { to: '/modelle', label: 'Modelle', icon: Cpu },
   { to: '/compute', label: 'Compute', icon: Gauge },

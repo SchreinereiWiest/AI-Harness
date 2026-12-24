@@ -1,7 +1,7 @@
 import { Plus, RefreshCw } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
-import type { NodeConfiguration, NodeInput } from '@ai-harness/shared'
+import type { ModelPolicy, NodeConfiguration, NodeInput } from '@ai-harness/shared'
 import { api } from '../api'
 import { useAuth } from '../auth/context'
 import { GpuBadge, ServiceFacts } from '../components/ComputeStatus'
@@ -9,8 +9,8 @@ import { EmptyState, ErrorState, LoadingState } from '../components/States'
 import { usePolling } from '../hooks/usePolling'
 
 async function loadIntegrations(signal: AbortSignal) {
-  const [configurations, statuses] = await Promise.all([api.nodeConfigurations(signal), api.compute(signal)])
-  return { configurations, statuses }
+  const [configurations, statuses, inference] = await Promise.all([api.nodeConfigurations(signal), api.compute(signal), api.inferenceOverview(signal).catch(() => undefined)])
+  return { configurations, statuses, inference }
 }
 
 function NodeForm({ node, busy, onSave, onCancel }: {
@@ -19,14 +19,32 @@ function NodeForm({ node, busy, onSave, onCancel }: {
   onSave: (input: NodeInput) => void
   onCancel: () => void
 }) {
+  const [policyError, setPolicyError] = useState<string>()
+  const policy = node?.inference
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const values = new FormData(event.currentTarget)
+    let models: ModelPolicy[]
+    try {
+      const parsed: unknown = JSON.parse(String(values.get('inferenceModels') ?? '[]'))
+      if (!Array.isArray(parsed)) throw new Error()
+      models = parsed as ModelPolicy[]
+    } catch {
+      setPolicyError('Die Modellrichtlinien müssen ein JSON-Array sein.')
+      return
+    }
+    setPolicyError(undefined)
     onSave({
       name: String(values.get('name') ?? ''),
       enabled: values.has('enabled'),
       ollamaUrl: String(values.get('ollamaUrl') ?? ''),
       telemetryUrl: String(values.get('telemetryUrl') ?? '').trim() || null,
+      inference: {
+        url: String(values.get('inferenceUrl') ?? '').trim() || null,
+        enabled: values.has('inferenceEnabled'), drain: values.has('inferenceDrain'),
+        slots: Number(values.get('inferenceSlots')), reserveMiB: Number(values.get('inferenceReserve')), models,
+      },
     })
   }
 
@@ -43,6 +61,29 @@ function NodeForm({ node, busy, onSave, onCancel }: {
           placeholder="https://compute.example.test/gpu/metrics" />
       </label>
       <label className="checkbox-field"><input name="enabled" type="checkbox" defaultChecked={node?.enabled ?? true} /> Aktiv</label>
+      <details className="inference-parameters" open={Boolean(policy?.url) || Boolean(policyError)}>
+        <summary>Inferenz und Ressourcen</summary>
+        <div className="node-form">
+          <label>Inferenz-Basis-URL
+            <input name="inferenceUrl" type="url" maxLength={512} defaultValue={policy?.url ?? ''}
+              placeholder="https://compute.example.test/inference" />
+          </label>
+          <label className="checkbox-field"><input name="inferenceEnabled" type="checkbox"
+            defaultChecked={policy?.enabled} /> Inferenz aktivieren</label>
+          <label className="checkbox-field"><input name="inferenceDrain" type="checkbox"
+            defaultChecked={policy?.drain} /> Wartung (Drain)</label>
+          <div className="inference-controls">
+            <label>Parallele Aufträge<input name="inferenceSlots" type="number" min={1} max={8} required defaultValue={policy?.slots ?? 1} /></label>
+            <label>VRAM-Reserve (MiB)<input name="inferenceReserve" type="number" min={256} max={32768} required defaultValue={policy?.reserveMiB ?? 1024} /></label>
+          </div>
+          <label>Modellrichtlinien (JSON)
+            <textarea name="inferenceModels" rows={6} defaultValue={JSON.stringify(policy?.models ?? [], null, 2)}
+              placeholder='[{"name":"modell:tag","kinds":["CHAT"],"maxContext":4096,"memoryMiB":5000}]' />
+          </label>
+          <p>Der HTTPS-Proxy und seine Secret-Referenz werden über die Betreiber-Allowlist freigegeben.</p>
+          {policyError && <p role="alert">{policyError}</p>}
+        </div>
+      </details>
       <div className="action-row">
         <button className="button primary" disabled={busy}>Speichern</button>
         <button className="button secondary" type="button" disabled={busy} onClick={onCancel}>Abbrechen</button>
@@ -98,6 +139,7 @@ function AdminIntegrations() {
       <div className="node-list">
         {data?.configurations.map((node) => {
           const status = statuses.get(node.id)
+          const inference = data.inference?.nodes.find((entry) => entry.id === node.id)
           return (
             <section className="panel node-panel" key={node.id}>
               <div className="section-title">
@@ -107,6 +149,7 @@ function AdminIntegrations() {
               <dl className="fact-grid">
                 <div><dt>Ollama</dt><dd>{node.ollamaUrl}</dd></div>
                 <div><dt>Telemetrie</dt><dd>{node.telemetryUrl ?? 'Nicht konfiguriert'}</dd></div>
+                <div><dt>Inferenz</dt><dd>{node.inference?.enabled ? node.inference.url : 'Deaktiviert'}</dd></div>
               </dl>
               {status && <div className="service-grid">
                 <ServiceFacts title="Ollama" check={status.ollama} />
@@ -121,6 +164,12 @@ function AdminIntegrations() {
                   }
                   void act(() => api.saveNode(input, node.id), input.enabled ? 'Node aktiviert.' : 'Node deaktiviert.')
                 }}>{node.enabled ? 'Deaktivieren' : 'Aktivieren'}</button>
+                {inference?.held && <button className="button secondary" disabled={busy || !inference.drain}
+                  onClick={() => {
+                    if (window.confirm('Hast du den Provider geprüft und bestätigt, dass kein Auftrag mehr läuft?')) {
+                      void act(() => api.reconcileNode(node.id), 'Reservierung nach Betreiberabgleich freigegeben.')
+                    }
+                  }}>Reservierung abgleichen</button>}
                 <button className="button secondary" disabled={busy || !node.enabled} onClick={() => {
                   void act(() => api.checkNode(node.id), 'Verbindungstest angefordert. Die Statusanzeige aktualisiert sich automatisch.')
                 }}><RefreshCw size={15} aria-hidden /> Verbindung prüfen</button>

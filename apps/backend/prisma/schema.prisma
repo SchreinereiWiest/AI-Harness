@@ -19,6 +19,7 @@ model User {
   role         Role      @default(USER)
   createdAt    DateTime  @default(now())
   sessions     Session[]
+  inferenceJobs InferenceJob[]
 }
 
 model Session {
@@ -43,6 +44,80 @@ model ComputeNode {
   backend      ComputeBackend @default(OLLAMA)
   ollamaUrl    String
   telemetryUrl String?
+  inferenceUrl String?
+  inferenceEnabled Boolean @default(false)
+  inferenceDrain Boolean @default(false)
+  inferenceSlots Int @default(1)
+  inferenceReserveMiB Int @default(1024)
+  inferenceModels Json @default("[]")
+  inferenceJobs InferenceJob[]
   createdAt    DateTime       @default(now())
   updatedAt    DateTime       @updatedAt
+}
+
+enum InferenceStatus {
+  QUEUED
+  WAITING_RESOURCES
+  RUNNING
+  CANCEL_REQUESTED
+  SUCCEEDED
+  FAILED
+  CANCELLED
+  INTERRUPTED
+}
+
+enum InferenceKind {
+  CHAT
+  EMBED
+}
+
+enum InferenceRouting {
+  MANUAL
+  AUTO
+}
+
+model InferenceJob {
+  id             String           @id @default(uuid()) @db.Uuid
+  ownerId        String           @db.Uuid
+  owner          User             @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  idempotencyKey String
+  fingerprint    String
+  kind           InferenceKind
+  routing        InferenceRouting
+  interactive    Boolean
+  status         InferenceStatus  @default(QUEUED)
+  reason         String?
+  decision       String?
+  requestedNodeId String         @db.Uuid
+  modelName      String
+  modelDigest    String?
+  nodeId         String?          @db.Uuid
+  node           ComputeNode?     @relation(fields: [nodeId], references: [id], onDelete: Restrict)
+  nodeName       String?
+  assignedDigest String?
+  request        Json?
+  text           String?
+  embeddings     Json?
+  usage          Json?
+  events         Json             @default("[]")
+  revision       Int              @default(0)
+  createdAt      DateTime         @default(now())
+  waitingUntil   DateTime
+  nextCheckAt    DateTime         @default(now())
+  startedAt      DateTime?
+  firstOutputAt  DateTime?
+  finishedAt     DateTime?
+  payloadUntil   DateTime?
+  retryOfId      String?          @db.Uuid
+  worker         String?
+  leaseUntil     DateTime?
+  reservedMiB    Int?
+  held           Boolean          @default(false)
+
+  @@unique([ownerId, idempotencyKey])
+  @@index([ownerId, createdAt])
+  @@index([status, nextCheckAt])
+  @@index([status, leaseUntil])
+  @@index([nodeId, status])
+  @@index([payloadUntil])
 }
