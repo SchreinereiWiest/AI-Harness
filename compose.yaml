@@ -107,6 +107,7 @@ services:
 
   worker:
     <<: *backend
+    profiles: [inference]
     env_file:
       - path: "${COMPUTE_SECRETS_FILE:-.env.compute-secrets}"
         required: false

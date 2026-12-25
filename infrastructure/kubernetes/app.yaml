@@ -22,6 +22,39 @@ spec:
         - name: frontend-tmp
           emptyDir:
             sizeLimit: 32Mi
+        - name: migration-tmp
+          emptyDir:
+            sizeLimit: 64Mi
+      initContainers:
+        - name: migrate
+          image: registry.example.invalid/ai-harness/backend:replace-me
+          command: ["node", "scripts/migrate.mjs"]
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: replace-migration-db-secret
+                  key: DATABASE_URL
+            - name: HOME
+              value: /tmp
+          volumeMounts:
+            - name: migration-tmp
+              mountPath: /tmp
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 384Mi
       containers:
         - name: frontend
           image: registry.example.invalid/ai-harness/frontend:replace-me

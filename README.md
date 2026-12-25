@@ -7,7 +7,7 @@ AI Harness verwaltet den Zugang zu lokalen und externen AI-Diensten. Die Webober
 | `apps/frontend` | React-Routen, App-Shell, Theme und typisierter API-Client |
 | `apps/backend` | Express-App, Prisma, Authentifizierung, Node-Registry und Adapter für Ollama und GPU-Telemetrie |
 | `packages/shared` | DTOs und API-Verträge für Frontend und Backend |
-| `infrastructure/kubernetes` | Vorlagen für Deployment, Service, Ingress und Migrationsjob |
+| `infrastructure/kubernetes` | Vorlagen für Deployment mit Init-Container, Service, Ingress und optionalen Migrationsjob |
 
 ## Lokal mit Docker Compose starten
 
@@ -17,7 +17,7 @@ Vorausgesetzt sind Docker mit Compose ab 2.24 und die vorhandene lokale Traefik-
 2. Falls nötig, `HARNESS_DEV_HOST` und `HARNESS_TRAEFIK_NETWORK` auf die lokale Umgebung einstellen. Der Host muss auf Traefik auflösen. Voreingestellt ist `ai-harness.localhost`. Bei einem HTTPS-Entrypoint `HARNESS_TRAEFIK_ENTRYPOINT`, `HARNESS_TRAEFIK_TLS=true` und die öffentliche `APP_ORIGIN` mit `https://` gemeinsam setzen. `APP_ORIGIN` enthält Schema, Host und gegebenenfalls Port.
 3. `docker compose up --build` ausführen. Die PostgreSQL-Bereitschaft gibt den einmaligen Migrationsdienst frei. Anschließend startet das Backend. Der Browser öffnet standardmäßig `http://ai-harness.localhost`.
 
-Traefik routet `/api` und `/api/…` einschließlich Präfix an Express auf Port 5100. Vite erhält alle übrigen Pfade und seine HMR-WebSocket-Verbindung auf Port 5175. Die beiden Anwendungen verwenden Bind-Mounts für Hot Reload. Änderungen an Paketabhängigkeiten erfordern einen Neuaufbau des Images. Für den regulären Compose-Betrieb genügt Docker. PostgreSQL bleibt im internen Compose-Netzwerk und speichert Daten im Volume `postgres-data`. `docker compose down` lässt das Datenvolume bestehen. Änderungen an `POSTGRES_PASSWORD` nach der Initialisierung erfordern zusätzlich eine Passwortänderung für die bestehende Datenbankrolle.
+Traefik routet `/api` und `/api/…` einschließlich Präfix an Express auf Port 5100. Vite erhält alle übrigen Pfade und seine HMR-WebSocket-Verbindung auf Port 5175. Die beiden Anwendungen verwenden Bind-Mounts für Hot Reload. Änderungen an Paketabhängigkeiten erfordern einen Neuaufbau des Images. Für den regulären Compose-Betrieb genügt Docker. Der Standardstart umfasst Oberfläche, API, Modellinventar und Telemetrie. Der HTTPS-Inferenzworker ist nur im Compose-Profil `inference` aktiv. PostgreSQL bleibt im internen Compose-Netzwerk und speichert Daten im Volume `postgres-data`. `docker compose down` lässt das Datenvolume bestehen. Änderungen an `POSTGRES_PASSWORD` nach der Initialisierung erfordern zusätzlich eine Passwortänderung für die bestehende Datenbankrolle.
 
 ## Anmeldung und Rollen
 
@@ -92,19 +92,18 @@ docker login ghcr.io
 
 ## Kubernetes
 
-Die generischen [Anwendungs-](infrastructure/kubernetes/app.yaml) und [Migrationsvorlagen](infrastructure/kubernetes/migration-job.yaml) orientieren sich an der autorisierten CarpentersProduction-Referenz. Ein Pod enthält Frontend und Backend, ein ClusterIP-Service bietet zwei Ports und der bestehende Traefik-Ingress routet die Präfixe `/` und `/api` unter einer gemeinsamen TLS-Origin. Die Container verwenden getrennte UIDs, schreibgeschützte Root-Dateisysteme, Probes und Ressourcenangaben. Nginx liefert die statische SPA auf dem nicht privilegierten Port 8080 aus. Der Service stellt sie auf Port 80 bereit.
+Im [Anwendungsdeployment](infrastructure/kubernetes/app.yaml) verwendet der Init-Container `migrate` dasselbe Backend-Produktionsimage wie die API. Er führt mit `node scripts/migrate.mjs` die ausstehenden Prisma-Migrationen aus. Erst danach starten Frontend und Backend. Ein ClusterIP-Service bietet zwei Ports und der bestehende Traefik-Ingress routet die Präfixe `/` und `/api` unter einer gemeinsamen TLS-Origin. Nginx liefert die statische SPA auf dem nicht privilegierten Port 8080 aus. Der Service stellt sie auf Port 80 bereit.
 
 Die Images werden aus dem Repository-Root gebaut.
 
 ```bash
 docker build --target production -f apps/frontend/Dockerfile -t ai-harness-frontend .
 docker build --target production -f apps/backend/Dockerfile -t ai-harness-backend .
-docker build --target migration -f apps/backend/Dockerfile -t ai-harness-migration .
 ```
 
-1. Image-Referenzen derselben Version, Namespace, Ingress-Klasse, Host und TLS-Secret in der privaten Deployment-Konfiguration einsetzen. `APP_ORIGIN` entspricht dem TLS-Host. Zertifikatsausstellung, HTTPS-Weiterleitung und gegebenenfalls Registry-Zugang an die vorhandene Infrastruktur anbinden.
-2. Eine eigene PostgreSQL-Datenbank und eigene Rollen für AI Harness bereitstellen. Das Backend referenziert ein Secret mit der Laufzeit-URL. Der Migrationsjob referenziert ein separates Secret mit direkter Verbindung und den nötigen DDL-Rechten. Für Host-CLI-Migrationen kann `DIRECT_DATABASE_URL` die Laufzeit-URL überschreiben.
-3. Den vorbereiteten Migrationsjob pro Release einmal erstellen und seinen erfolgreichen Abschluss abwarten. Erst danach das Anwendungsmanifest ausrollen. Die Job-Vorlage verwendet `generateName` und wird mit `kubectl create -f` gestartet. Die Release-Steuerung serialisiert diese Schritte. Der Anwendungsprozess führt selbst keine Migration aus.
+1. Image-Referenzen derselben Version, Namespace, Ingress-Klasse, Host und TLS-Secret in der privaten Deployment-Konfiguration einsetzen. Für `migrate`, `backend` und `worker` dieselbe Backend-Image-Referenz verwenden. `APP_ORIGIN` entspricht dem TLS-Host. Zertifikatsausstellung, HTTPS-Weiterleitung und gegebenenfalls Registry-Zugang an die vorhandene Infrastruktur anbinden.
+2. Eine eigene PostgreSQL-Datenbank und eigene Rollen für AI Harness bereitstellen. API und Worker erhalten ein Secret mit der Laufzeit-URL. Der Init-Container erhält ein separates Secret mit direkter Verbindung und den nötigen DDL-Rechten. Für Host-CLI-Migrationen kann `DIRECT_DATABASE_URL` die Laufzeit-URL überschreiben.
+3. Das Anwendungsdeployment ausrollen und die erfolgreiche Initialisierung abwarten. Danach den Worker ausrollen. Falls die Release-Steuerung die Datenbank bereits vor dem Anwendungs-Rollout migrieren soll, kann sie die [Job-Vorlage](infrastructure/kubernetes/migration-job.yaml) mit demselben Backend-Image und `kubectl create -f` starten. Ein erneuter Migrationslauf überspringt bereits angewandte Migrationen.
 4. Zum Bootstrap `node dist/src/modules/auth/create-user.js admin@example.test ADMIN` im Backend-Container ausführen und das Passwort wie im Compose-Beispiel über stdin zuführen. Die Laufzeitrolle benötigt hierfür Schreibzugriff auf die Benutzertabelle.
 
 ## Compute-Nodes und Modelle
@@ -228,11 +227,11 @@ https://compute.example.test:8443 {
 }
 ```
 
-Für den Egress- und Zertifikatstest im Entwicklungs-Worker eignet sich `openssl s_client -connect compute.example.test:8443 -servername compute.example.test -CAfile /run/ca/compute.pem -verify_return_error -brief </dev/null`. Der Test sendet keinen Inferenzauftrag.
+Für den Egress- und Zertifikatstest im Worker eignet sich `openssl s_client -connect compute.example.test:8443 -servername compute.example.test -CAfile /run/ca/compute.pem -verify_return_error -brief </dev/null`.
 
 Die Verbindung, die Leseinaktivität und die gesamte Joblaufzeit haben getrennte Fristen. Die Voreinstellungen sind vier Sekunden, 30 Sekunden und drei Minuten. Für absichtlich lange Inferenz werden die Backend- und Caddy-Fristen gemeinsam abgestimmt. Traefik leitet Same-Origin-SSE über die bestehende API-Route weiter. Der API-Stream sendet Keepalives und verbindet sich regelmäßig neu. Bei zusätzlichen Middleware-Regeln bleibt die Inferenzroute für inkrementelle Übertragung geeignet. [Caddy Reverse Proxy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy) · [Ollama Chat](https://docs.ollama.com/api/chat) · [Ollama Embeddings](https://docs.ollama.com/api/embed)
 
-Compose startet einen separaten Worker im privaten Anwendungs- und Egress-Netz. Kubernetes verwendet dasselbe Backend-Produktionsimage im [Worker-Deployment](infrastructure/kubernetes/worker.yaml) ohne Service oder Ingress. Die Worker-Rolle lässt sich auch als `node dist/src/modules/inference/worker-main.js` ausführen. API und Worker betreiben je einen begrenzten M1-Monitor. Der Worker verwendet seinen eigenen frischen Cache für die Admission. PostgreSQL koordiniert Claims, Leases und Reservierungen zwischen allen Workern. Der Migrationsjob läuft vor der Aktualisierung von API und Worker.
+Kubernetes verwendet dasselbe Backend-Produktionsimage im [Worker-Deployment](infrastructure/kubernetes/worker.yaml). Die Worker-Rolle lässt sich auch als `node dist/src/modules/inference/worker-main.js` ausführen. API und Worker betreiben je einen begrenzten M1-Monitor. Der Worker verwendet seinen eigenen frischen Cache für die Admission. PostgreSQL koordiniert Claims, Leases und Reservierungen zwischen allen Workern.
 
 Ein Abbruch oder Lease-Verlust nach möglichem Dispatch kann Provider-Last hinterlassen. Die betreffende Node bleibt dann blockiert. Ein Administrator setzt sie auf Wartung, bestätigt am Provider das Ende der Ausführung und gibt die Reservierung in Integrationen nach einem Telemetriecheck frei. Benachbarte Jobs werden nicht automatisch neu ausgelöst. Die API bleibt bei fehlendem Worker und unerreichbaren Nodes verfügbar.
 

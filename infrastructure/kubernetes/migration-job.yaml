@@ -19,7 +19,8 @@ spec:
             sizeLimit: 64Mi
       containers:
         - name: migrate
-          image: registry.example.invalid/ai-harness/migration:replace-me
+          image: registry.example.invalid/ai-harness/backend:replace-me
+          command: ["node", "scripts/migrate.mjs"]
           env:
             - name: DATABASE_URL
               valueFrom:
