@@ -51,7 +51,7 @@ export function createInferenceRouter(
     return parsed.data
   }
 
-  function result(row: InferenceRow, owner: string): JobResult {
+  function result(row: InferenceRow & { agentStep?: { runId: string } | null }, owner: string): JobResult {
     const retained = !terminal(row.status) || Boolean(row.payloadUntil && row.payloadUntil > new Date())
     return {
       job: view(row, owner), revision: row.revision, text: retained ? row.text : null,
@@ -70,11 +70,12 @@ export function createInferenceRouter(
   }
 
   async function owned(job: string, ownerId: string) {
-    let row = await db.inferenceJob.findFirst({ where: { id: job, ownerId } })
+    const query = { where: { id: job, ownerId }, include: { agentStep: { select: { runId: true } } } }
+    let row = await db.inferenceJob.findFirst(query)
     if (row && !terminal(row.status) &&
       (row.leaseUntil ?? row.waitingUntil).getTime() <= Date.now()) {
       await store.expire()
-      row = await db.inferenceJob.findFirst({ where: { id: job, ownerId } })
+      row = await db.inferenceJob.findFirst(query)
     }
     if (!row) throw absent()
     return row
@@ -106,7 +107,8 @@ export function createInferenceRouter(
         const reason = nodeBlockReason(snapshot) ?? (policy ? null : 'MODEL_NOT_ELIGIBLE')
         options.push({
           model: { name: model.name, digest: model.digest, nodeId: snapshot.node.id },
-          nodeName: snapshot.node.name, policy, available: reason === null, reason,
+          nodeName: snapshot.node.name, policy: policy && { ...policy, maxContext: Math.min(policy.maxContext, 32768) },
+          available: reason === null, reason,
         })
       }
       for (const policy of inferenceConfiguration(snapshot.node).models.filter((entry) => !seen.has(entry.name))) {
@@ -205,7 +207,8 @@ export function createInferenceRouter(
   router.post('/jobs/:id/retry', async (req, res) => {
     const owner = res.locals.user!.id
     const job = await owned(id(req.params.id), owner)
-    if (!terminal(job.status) || !job.request || !job.payloadUntil || job.payloadUntil <= new Date()) {
+    if (!terminal(job.status) || !job.request || !job.payloadUntil || job.payloadUntil <= new Date() ||
+        (typeof job.request === 'object' && 'agent' in job.request)) {
       throw new ApiError(409, 'INFERENCE_RETRY_UNAVAILABLE', 'The original request is unavailable for retry.')
     }
     const input = parseInferenceRequest(job.request)

@@ -3,6 +3,12 @@ import type { ReactNode } from 'react'
 import { ApiError } from '../api'
 
 const errorMessages: Record<string, string> = {
+  AGENT_UNAVAILABLE: 'Agent-Runtime und Modell-Gateway sind noch nicht freigegeben.',
+  AGENT_NOT_FOUND: 'Dieser Agent-Auftrag ist für dein Konto nicht verfügbar.',
+  AGENT_QUEUE_FULL: 'Die Sitzung ist belegt oder die Agent-Warteschlange ist voll.',
+  AGENT_SESSION_INTERRUPTED: 'Der letzte Lauf ist unklar. Für weitere Aufträge ist eine neue Sitzung nötig.',
+  AGENT_APPROVAL_EXPIRED: 'Diese Werkzeugfreigabe ist abgelaufen oder wurde bereits entschieden.',
+  AGENT_CHILD_ACTIVE: 'Ein Modellauftrag ist noch aktiv.',
   INVALID_INFERENCE_INPUT: 'Prüfe Aufgabentyp, Eingabelänge, Kontext und Ausgabelimit.',
   INFERENCE_QUEUE_FULL: 'Die Warteschlange ist voll. Warte, bis Aufträge abgeschlossen sind.',
   IDEMPOTENCY_CONFLICT: 'Dieser Auftragsschlüssel wurde bereits verwendet.',

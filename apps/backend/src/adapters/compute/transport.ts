@@ -59,14 +59,18 @@ type ReadOperation = 'version' | 'catalog' | 'running' | 'metrics'
 export type InferenceOperation = 'chat' | 'embed'
 type BodyReader<T> = (body: AsyncIterable<Buffer>) => Promise<T>
 type RequestBudget = { total: number; connect?: number; idle?: number }
+export const runtimeId = /^[A-Za-z0-9_-]{1,128}$/
+type HermesOperation = 'models' | 'capabilities' | 'toolsets' | 'submit' | 'status' | 'events' | 'stop' | 'cancel'
+type ExchangeOptions = { statuses: number[]; headers?: Record<string, string>; sse?: boolean }
 
 export function createTargetClient(policy: TargetPolicy, timeoutMs: number, resolve: ResolveTarget = resolveTarget) {
   async function exchange<T>(
-    service: TargetService, baseUrl: string, operation: keyof typeof operations, parent: AbortSignal,
+    service: TargetService, baseUrl: string, path: string, parent: AbortSignal,
     budget: RequestBudget, limit: number, consume: BodyReader<T>, body?: string, dispatched?: () => void,
+    options: ExchangeOptions = { statuses: [200] },
   ) {
     const target = policy.ruleFor(service, baseUrl)
-    if (!target || (service === 'inference' && (target.url.protocol !== 'https:' || !target.token))) {
+    if (!target || ((service === 'inference' || service === 'hermes') && (target.url.protocol !== 'https:' || !target.token))) {
       throw new RemoteFailure('blocked')
     }
 
@@ -86,11 +90,11 @@ export function createTargetClient(policy: TargetPolicy, timeoutMs: number, reso
       const address = addresses[0]
       const tls = target.url.protocol === 'https:'
       const request = tls ? httpsRequest : httpRequest
-      return await new Promise<T>((resolveBody, reject) => {
+      return await new Promise<{ status: number; replayed: boolean; value: T }>((resolveBody, reject) => {
         const outgoing = request({
           hostname: address,
           port: target.url.port || (tls ? 443 : 80),
-          path: target.prefix + operations[operation],
+          path: target.prefix + path,
           method: body === undefined ? 'GET' : 'POST',
           servername: tls && !isIP(target.hostname) ? target.hostname : undefined,
           rejectUnauthorized: true,
@@ -98,22 +102,25 @@ export function createTargetClient(policy: TargetPolicy, timeoutMs: number, reso
           signal,
           headers: {
             Host: target.url.host,
-            Accept: operation === 'metrics' ? 'text/plain; version=0.0.4' :
-              operation === 'chat' ? 'application/x-ndjson' : 'application/json',
+            Accept: options.sse ? 'text/event-stream' : path.endsWith('/metrics') ? 'text/plain; version=0.0.4' :
+              path === '/api/chat' ? 'application/x-ndjson' : 'application/json',
             ...(body === undefined ? {} : {
               'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body),
             }),
             ...(target.token ? { Authorization: `Bearer ${target.token}` } : {}),
+            ...options.headers,
           },
         }, async (response) => {
           try {
             const status = response.statusCode ?? 0
             if (status === 401 || status === 403) throw new RemoteFailure('unauthorized')
             if (status >= 500) throw new RemoteFailure('unreachable')
-            if (status !== 200 || Number(response.headers['content-length']) > limit) {
+            if (!options.statuses.includes(status) || Number(response.headers['content-length']) > limit ||
+                (options.sse && !/^text\/event-stream(?:;|$)/i.test(response.headers['content-type'] ?? ''))) {
               throw new RemoteFailure('invalid_response')
             }
-            resolveBody(await consume(bounded(response, limit)))
+            resolveBody({ status, replayed: response.headers['idempotency-replayed'] === 'true',
+              value: await consume(bounded(response, limit)) })
           } catch (error) {
             reject(error)
             response.destroy()
@@ -145,16 +152,59 @@ export function createTargetClient(policy: TargetPolicy, timeoutMs: number, reso
   }
 
   return {
-    read(baseUrl: string, operation: ReadOperation, parent: AbortSignal) {
-      return exchange(operation === 'metrics' ? 'telemetry' : 'ollama', baseUrl, operation, parent,
-        { total: timeoutMs }, limitBytes, decodeBody)
+    async read(baseUrl: string, operation: ReadOperation, parent: AbortSignal) {
+      return (await exchange(operation === 'metrics' ? 'telemetry' : 'ollama', baseUrl, operations[operation], parent,
+        { total: timeoutMs }, limitBytes, decodeBody)).value
     },
-    infer<T>(
+    async infer<T>(
       baseUrl: string, operation: InferenceOperation, payload: object, signal: AbortSignal,
       budget: Required<RequestBudget>, consume: BodyReader<T>, dispatched: () => void,
     ) {
-      return exchange('inference', baseUrl, operation, signal, budget, 4 * limitBytes,
-        consume, JSON.stringify(payload), dispatched)
+      return (await exchange('inference', baseUrl, operations[operation], signal, budget, 4 * limitBytes,
+        consume, JSON.stringify(payload), dispatched)).value
+    },
+    hermes<T>(baseUrl: string, operation: HermesOperation, signal: AbortSignal, consume: BodyReader<T>,
+      options: { id?: string; cursor?: string; submit?: { input: string; key: string; delegation: string } } = {},
+    ) {
+      let path: string
+      let body: string | undefined
+      const headers: Record<string, string> = {}
+      let statuses = [200]
+      switch (operation) {
+        case 'models':
+        case 'capabilities':
+        case 'toolsets':
+          path = `/v1/${operation}`
+          break
+        case 'submit':
+          if (!options.submit || !runtimeId.test(options.submit.key) || !/^[a-f0-9]{64}$/.test(options.submit.delegation)) {
+            throw new RemoteFailure('blocked')
+          }
+          path = '/v1/runs'
+          body = JSON.stringify({ input: options.submit.input })
+          headers['Idempotency-Key'] = options.submit.key
+          headers['X-Harness-Delegation'] = options.submit.delegation
+          statuses = [202, 409, 429]
+          break
+        case 'status':
+        case 'events':
+        case 'stop':
+        case 'cancel':
+          if (!options.id || !runtimeId.test(options.id)) throw new RemoteFailure('blocked')
+          path = `/v1/runs/${options.id}`
+          if (operation !== 'status') path += `/${operation}`
+          if (operation === 'status') statuses = [200, 404]
+          if (operation === 'stop' || operation === 'cancel') {
+            body = '{}'
+            statuses = [200, 202, 204, 404, 409, 429]
+          }
+          if (operation === 'events' && options.cursor && runtimeId.test(options.cursor)) {
+            headers['Last-Event-ID'] = options.cursor
+          }
+          break
+      }
+      return exchange('hermes', baseUrl, path, signal, { total: 5000, connect: 2000 }, limitBytes, consume, body,
+        undefined, { headers, statuses, sse: operation === 'events' })
     },
   }
 }

@@ -13,6 +13,8 @@ export interface ModelPolicy {
   residentMiB?: number
   exclusiveTest?: boolean
   thinking?: boolean
+  agent?: boolean
+  agentTools?: boolean
 }
 
 export interface NodeInferencePolicy {
@@ -42,6 +44,14 @@ export type InferenceRequest = JobSelection & (
   | { kind: 'CHAT'; messages: ChatMessage[]; outputTokens: number; temperature?: number; thinking?: boolean }
   | { kind: 'EMBED'; input: string[] }
 )
+
+export type AgentToolCall = { id: string; name: string; arguments: Record<string, string> }
+export type AgentMessage = ChatMessage | { role: 'assistant'; content: string; calls: AgentToolCall[] } |
+  { role: 'tool'; content: string; callId: string; name: string }
+export type AgentModelRequest = JobSelection & {
+  kind: 'CHAT'; agent: true; messages: AgentMessage[]; outputTokens: number; thinking: boolean; tools: string[]
+}
+export type ScheduledInference = InferenceRequest | AgentModelRequest
 
 export interface InferenceOption {
   model: InferenceModel
@@ -86,6 +96,7 @@ export interface JobView {
   startedAt: string | null
   finishedAt: string | null
   retryOfId: string | null
+  agentRunId?: string
   reservedMiB: number | null
   held: boolean
   canRetry: boolean

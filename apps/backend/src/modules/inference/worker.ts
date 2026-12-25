@@ -44,10 +44,11 @@ export function createWorker(store: JobStore, compute: ComputeModule, provider: 
           controller.signal.throwIfAborted()
         },
       })
-      const empty = input.kind === 'CHAT' && !result.text?.trim()
+      const empty = input.kind === 'CHAT' && !result.text?.trim() && !result.toolCalls?.length
       await store.complete(job.id, identity, {
         status: empty ? 'FAILED' : 'SUCCEEDED', reason: empty ? 'EMPTY_RESPONSE' : null,
-        held: false, text: result.text, embeddings: result.embeddings, usage: result.usage, firstOutputAt,
+        held: false, text: result.text, embeddings: result.embeddings, toolCalls: result.toolCalls,
+        usage: result.usage, firstOutputAt,
       })
     } catch (error) {
       const state = failureState(error)

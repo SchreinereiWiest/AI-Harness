@@ -9,6 +9,9 @@ import { createCompute } from '../compute/index.js'
 import { createJobStore } from './store.js'
 import { readInferenceConfig } from './validation.js'
 import { createWorker } from './worker.js'
+import { createHermes } from '../../adapters/compute/hermes.js'
+import { readAgentsConfig } from '../agents/config.js'
+import { createAgentWorker } from '../agents/worker.js'
 
 function start() {
   loadEnv()
@@ -18,7 +21,11 @@ function start() {
   const db = createDatabase(databaseUrl)
   const compute = createCompute(db, monitoring)
   const client = createTargetClient(monitoring.policy, monitoring.COMPUTE_TIMEOUT_MS)
-  const worker = createWorker(createJobStore(db, config), compute, createOllamaInference(client, config), config)
+  const jobs = createJobStore(db, config)
+  const worker = createWorker(jobs, compute, createOllamaInference(client, config), config)
+  const agents = readAgentsConfig(monitoring.policy)
+  const orchestration = createAgentWorker(db, agents, agents && createHermes(client, agents.url),
+    jobs, config.INFERENCE_RETENTION_HOURS)
   const app = express()
   app.disable('x-powered-by')
   let stopping = false
@@ -27,6 +34,7 @@ function start() {
   const server = app.listen(5101, '0.0.0.0', () => {
     compute.monitor.start()
     worker.start()
+    orchestration.start()
     log('info', 'inference_worker_started')
   })
   async function stop(code: number) {
@@ -35,7 +43,7 @@ function start() {
     server.close()
     const deadline = setTimeout(() => process.exit(1), 18_000).unref()
     try {
-      await Promise.all([worker.stop(), compute.monitor.stop()])
+      await Promise.all([worker.stop(), orchestration.stop(), compute.monitor.stop()])
       await db.$disconnect()
       process.exitCode = code
     } catch {

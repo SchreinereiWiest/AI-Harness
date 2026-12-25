@@ -42,7 +42,9 @@ export type {
 } from './compute.js'
 
 export type {
-  ChatMessage, InferenceModel, InferenceOption, InferenceOverview, InferenceRequest,
+  AgentMessage, AgentModelRequest, AgentToolCall, ScheduledInference, ChatMessage, InferenceModel, InferenceOption, InferenceOverview, InferenceRequest,
   JobEvent, JobKind, JobResult, JobStatus, JobUsage, JobView, ModelPolicy,
   NodeInferencePolicy, NodeInferenceStatus,
 } from './inference.js'
+
+export type { AgentDefinitionView, AgentRunView, AgentSessionView, AgentStatus, AgentStepView } from './agents.js'

@@ -1,6 +1,7 @@
 import type {
   ApiErrorResponse, ComputeNodeStatus, HealthResponse, LoginInput, NodeConfiguration, NodeInput,
   NodeModels, ReadinessResponse, SessionResponse, InferenceOption, InferenceOverview, InferenceRequest, JobView, JobResult,
+  AgentDefinitionView, AgentRunView, AgentSessionView,
 } from '@ai-harness/shared'
 
 export class ApiError extends Error {
@@ -37,11 +38,31 @@ async function request<T>(
 }
 
 const inferenceJob = (id: string) => `/inference/jobs/${encodeURIComponent(id)}`
+const run = (id: string) => `/agents/runs/${encodeURIComponent(id)}`
+function payload(method: 'POST' | 'PUT', input: object, key?: string): RequestInit {
+  return { method, headers: { 'Content-Type': 'application/json', ...(key ? { 'Idempotency-Key': key } : {}) },
+    body: JSON.stringify(input) }
+}
 
 export const api = {
+  agents: (signal: AbortSignal) => request<AgentDefinitionView[]>('/agents/definitions', { signal }),
+  agentSessions: (signal: AbortSignal) => request<AgentSessionView[]>('/agents/sessions', { signal }),
+  agentRuns: (signal: AbortSignal) => request<AgentRunView[]>('/agents/runs', { signal }),
+  agentRun: (id: string, signal?: AbortSignal) => request<AgentRunView>(run(id), { signal }),
+  agentEvents: (id: string) => '/api' + run(id) + '/events',
+  checkAgent: () => request<AgentDefinitionView[]>('/agents/check', { method: 'POST' }),
+  saveAgent: (name: string, enabled: boolean) => request<AgentDefinitionView[]>('/agents/definition', payload('PUT', { name, enabled })),
+  startAgent: (input: { agentId: string; sessionId?: string; text: string }, key: string) =>
+    request<AgentRunView>('/agents/runs', payload('POST', input, key)),
+  cancelAgent: (id: string) => request<AgentRunView>(run(id) + '/cancel', { method: 'POST' }),
+  retryAgent: (id: string, key: string) => request<AgentRunView>(run(id) + '/retry', payload('POST', {}, key)),
+  eraseAgent: (id: string) => request<void>(run(id) + '/content', { method: 'DELETE' }),
+  approveAgent: (id: string, step: string, accept: boolean) =>
+    request<AgentRunView>(run(id) + '/approvals/' + encodeURIComponent(step), payload('POST', { accept })),
   inferenceOptions: (signal: AbortSignal) => request<InferenceOption[]>('/inference/options', { signal }),
   inferenceOverview: (signal: AbortSignal) => request<InferenceOverview>('/inference/overview', { signal }),
   inferenceJobs: (signal: AbortSignal) => request<JobView[]>('/inference/jobs', { signal }),
+  job: (id: string, signal?: AbortSignal) => request<JobView>(inferenceJob(id), { signal }),
   jobResult: (id: string, signal?: AbortSignal) => request<JobResult>(`${inferenceJob(id)}/result`, { signal }),
   jobStream: (id: string) => `/api${inferenceJob(id)}/events`,
   startJob: (input: InferenceRequest, key: string) => request<JobView>('/inference/jobs', {

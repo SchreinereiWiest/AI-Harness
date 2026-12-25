@@ -9,6 +9,12 @@ import { createComputeRouter } from '../modules/compute/router.js'
 import { createModelsRouter } from '../modules/models/router.js'
 import { createInferenceRouter } from '../modules/inference/router.js'
 import { requireSameOrigin } from './middleware.js'
+import { createHermes } from '../adapters/compute/hermes.js'
+import { createTargetClient } from '../adapters/compute/transport.js'
+import { readAgentsConfig } from '../modules/agents/config.js'
+import { createAgentGateway } from '../modules/agents/gateway.js'
+import { createAgentsRouter } from '../modules/agents/router.js'
+import { readInferenceConfig } from '../modules/inference/validation.js'
 
 export function createApiRouter(config: Config, db: Database, isShuttingDown: () => boolean, compute: ComputeModule) {
   const router = Router()
@@ -33,6 +39,9 @@ export function createApiRouter(config: Config, db: Database, isShuttingDown: ()
     } satisfies ReadinessResponse)
   })
 
+  const agents = readAgentsConfig(compute.policy)
+  const runtime = agents && createHermes(createTargetClient(compute.policy, 5000), agents.url)
+  router.use('/agent-gateway', createAgentGateway(db, agents))
   router.use(requireSameOrigin(config.APP_ORIGIN))
   router.use('/auth', auth.router)
   // requireSession lädt den Benutzer. Danach prüft requireRole die Rolle aus der Datenbank.
@@ -40,5 +49,7 @@ export function createApiRouter(config: Config, db: Database, isShuttingDown: ()
   router.use('/compute', createComputeRouter(compute.registry, compute.monitor, auth))
   router.use('/inference', createInferenceRouter(db, compute, auth, isShuttingDown, config.APP_ORIGIN))
   router.use('/models', createModelsRouter(compute.registry, compute.monitor, auth))
+  router.use('/agents', createAgentsRouter(db, auth, agents, runtime, readInferenceConfig().INFERENCE_RETENTION_HOURS,
+    config.APP_ORIGIN, isShuttingDown))
   return router
 }

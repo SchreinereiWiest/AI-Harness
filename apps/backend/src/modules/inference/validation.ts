@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { InferenceRequest } from '@ai-harness/shared'
+import type { AgentModelRequest, InferenceRequest, ScheduledInference } from '@ai-harness/shared'
 import { ApiError } from '../../http/errors.js'
 
 const name = z.string().trim().min(1).max(256)
@@ -11,13 +11,17 @@ export const modelPolicySchema = z.strictObject({
   name,
   digest: digest.optional(),
   kinds: z.array(kind).min(1).max(2).refine((value) => new Set(value).size === value.length),
-  maxContext: contextTokens,
+  maxContext: z.number().int().min(512).max(65536),
   memoryMiB: z.number().int().min(1).max(262144).optional(),
   residentMiB: z.number().int().min(1).max(262144).optional(),
   exclusiveTest: z.boolean().optional(),
   thinking: z.boolean().optional(),
+  agent: z.boolean().optional(),
+  agentTools: z.boolean().optional(),
 }).refine((value) => (!value.residentMiB || (value.memoryMiB && value.residentMiB <= value.memoryMiB)) &&
-  Boolean(value.memoryMiB || value.exclusiveTest))
+  Boolean(value.memoryMiB || value.exclusiveTest) && (value.maxContext <= 32768 || value.agent === true) &&
+  (!value.agent || Boolean(value.memoryMiB && value.digest && value.kinds.includes('CHAT'))) &&
+  (!value.agentTools || value.agent === true))
 
 export const modelPolicies = z.array(modelPolicySchema).max(32).refine((policies) =>
   new Set(policies.map((value) => value.name)).size === policies.length)
@@ -73,6 +77,36 @@ export function parseInferenceRequest(input: unknown): InferenceRequest {
     }
   }
   throw new ApiError(400, 'INVALID_INFERENCE_INPUT', 'Invalid inference request or context limits.')
+}
+
+const serviceTool = z.enum(['demo_status', 'demo_draft'])
+const callId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
+const text = z.string().max(16384)
+const agentCall = z.strictObject({
+  id: callId, name: serviceTool, arguments: z.record(z.string().max(64), z.string().max(512)),
+})
+const agentMessage = z.union([
+  z.strictObject({ role: z.enum(['system', 'user', 'assistant']), content: text }),
+  z.strictObject({ role: z.literal('assistant'), content: text, calls: z.array(agentCall).min(1).max(4) }),
+  z.strictObject({ role: z.literal('tool'), content: text, callId, name: serviceTool }),
+])
+const agentChat = z.strictObject({
+  ...selection, routing: z.literal('MANUAL'), kind: z.literal('CHAT'), agent: z.literal(true),
+  contextTokens: z.number().int().min(512).max(65536),
+  messages: z.array(agentMessage).min(1).max(48),
+  outputTokens: z.number().int().min(1).max(2048), thinking: z.boolean(), tools: z.array(serviceTool).max(2),
+})
+
+export function parseScheduledInference(input: unknown): ScheduledInference {
+  if (!input || typeof input !== 'object' || !('agent' in input)) return parseInferenceRequest(input)
+  const parsed = agentChat.safeParse(input)
+  if (parsed.success && parsed.data.model.digest) {
+    const bytes = Buffer.byteLength(JSON.stringify(parsed.data.messages))
+    if (bytes <= 49152 && bytes + parsed.data.outputTokens <= parsed.data.contextTokens) {
+      return parsed.data satisfies AgentModelRequest
+    }
+  }
+  throw new ApiError(400, 'INVALID_AGENT_MODEL_INPUT', 'Invalid service model request or context limits.')
 }
 
 const operator = z.object({

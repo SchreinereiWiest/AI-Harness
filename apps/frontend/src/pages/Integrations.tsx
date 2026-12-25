@@ -125,6 +125,7 @@ function AdminIntegrations() {
           <Plus size={16} aria-hidden /> Node hinzufügen
         </button>
       </div>
+      <AgentRuntime configure />
       {error && <ErrorState error={error.cause} retry={refresh} />}
       {actionError && <ErrorState error={actionError.cause} />}
       {notice && <p className="feedback" role="status">{notice}</p>}
@@ -194,3 +195,4 @@ export function Integrations() {
     </>
   )
 }
+import { AgentRuntime } from './Agents'

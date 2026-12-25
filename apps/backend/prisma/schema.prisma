@@ -20,6 +20,8 @@ model User {
   createdAt    DateTime  @default(now())
   sessions     Session[]
   inferenceJobs InferenceJob[]
+  agentSessions AgentSession[]
+  agentRequestKeys AgentRequestKey[]
 }
 
 model Session {
@@ -97,6 +99,7 @@ model InferenceJob {
   assignedDigest String?
   request        Json?
   text           String?
+  toolCalls      Json?
   embeddings     Json?
   usage          Json?
   events         Json             @default("[]")
@@ -113,6 +116,7 @@ model InferenceJob {
   leaseUntil     DateTime?
   reservedMiB    Int?
   held           Boolean          @default(false)
+  agentStep      AgentStep?
 
   @@unique([ownerId, idempotencyKey])
   @@index([ownerId, createdAt])
@@ -120,4 +124,121 @@ model InferenceJob {
   @@index([status, leaseUntil])
   @@index([nodeId, status])
   @@index([payloadUntil])
+}
+
+enum AgentStatus {
+  QUEUED
+  RUNNING
+  WAITING_FOR_TOOL
+  WAITING_FOR_APPROVAL
+  CANCEL_REQUESTED
+  SUCCEEDED
+  FAILED
+  CANCELLED
+  INTERRUPTED
+}
+
+model AgentDefinition {
+  id        String @id
+  name      String
+  enabled   Boolean @default(false)
+  version   Int @default(1)
+  state     String @default("unchecked")
+  checkedAt DateTime?
+  healthSignature String?
+  sessions  AgentSession[]
+}
+
+model AgentSession {
+  id        String @id @default(uuid()) @db.Uuid
+  agentId   String
+  agent     AgentDefinition @relation(fields: [agentId], references: [id], onDelete: Restrict)
+  ownerId   String @db.Uuid
+  owner     User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+  runs      AgentRun[]
+
+  @@index([ownerId, createdAt])
+}
+
+model AgentRun {
+  id             String @id @default(uuid()) @db.Uuid
+  sessionId      String @db.Uuid
+  session        AgentSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  idempotencyKey String
+  fingerprint    String
+  profile        String
+  agentVersion   Int
+  status         AgentStatus @default(QUEUED)
+  reason         String?
+  input          String?
+  payload        String?
+  output         String?
+  runtime        Json?
+  runtimeId      String? @unique
+  runtimeSession String?
+  admissionId    String?
+  generation     Int?
+  cursor         String?
+  sequence       Int?
+  streamGap      Boolean @default(false)
+  events         Json @default("[]")
+  revision       Int @default(0)
+  retryOfId      String? @db.Uuid
+  createdAt      DateTime @default(now())
+  startedAt      DateTime?
+  dispatchAt     DateTime?
+  controlAt      DateTime?
+  finishedAt     DateTime?
+  deadline       DateTime
+  payloadUntil   DateTime?
+  worker         String?
+  leaseUntil     DateTime?
+  steps          AgentStep[]
+  requestKey     AgentRequestKey?
+  updatedAt      DateTime @updatedAt
+
+  @@index([sessionId, createdAt])
+  @@index([status, leaseUntil, createdAt])
+  @@index([payloadUntil])
+}
+
+model AgentRequestKey {
+  ownerId String @db.Uuid
+  owner   User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  key     String @db.Uuid
+  runId   String @unique @db.Uuid
+  run     AgentRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@id([ownerId, key])
+}
+
+model AgentStep {
+  id          String @id @default(uuid()) @db.Uuid
+  runId       String @db.Uuid
+  run         AgentRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  key         String
+  kind        String
+  name        String
+  version     Int
+  fingerprint String
+  state       String
+  arguments   Json?
+  result      Json?
+  jobId       String? @unique @db.Uuid
+  job         InferenceJob? @relation(fields: [jobId], references: [id], onDelete: SetNull)
+  approval    AgentApproval?
+  createdAt   DateTime @default(now())
+
+  @@unique([runId, key])
+}
+
+model AgentApproval {
+  stepId      String @id @db.Uuid
+  step        AgentStep @relation(fields: [stepId], references: [id], onDelete: Cascade)
+  state       String
+  fingerprint String
+  expiresAt   DateTime
+  decidedAt   DateTime?
+  decidedBy   String? @db.Uuid
 }

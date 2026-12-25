@@ -1,3 +1,4 @@
+import { AgentRuntime } from './Agents'
 import { Link } from 'react-router-dom'
 import { usePolling } from '../hooks/usePolling'
 import { Database, RefreshCw, Server } from 'lucide-react'
@@ -59,6 +60,7 @@ export function Overview() {
           Aktualisieren
         </button>
       </div>
+      <AgentRuntime />
       {!checks && <LoadingState label="Verbindungen werden geprüft …" />}
       {health && readiness && (
         <div className="status-grid">

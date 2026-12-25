@@ -1,0 +1,227 @@
+import { randomUUID } from 'node:crypto'
+import type { AgentStatus } from '@ai-harness/shared'
+import { failureState } from '../../adapters/compute/transport.js'
+import type { Hermes, HermesEvent } from '../../adapters/compute/hermes.js'
+import type { Database } from '../../db/client.js'
+import { log } from '../../logging.js'
+import { createJobStore, json, terminal } from '../inference/store.js'
+import { delegation, type AgentConfig } from './config.js'
+import { active, audit, createAgentStore, locked, runDetails, type Run } from './store.js'
+
+export async function handshake(runtime: Hermes, config: AgentConfig, signal: AbortSignal) {
+  const { models, capabilities, toolsets } = await runtime.discover(signal)
+  const bridge = capabilities.harness_bridge
+  const allowed = new Set<string>(config.tools)
+  return models.includes(config.runtimeModel) && bridge?.pin === config.pin &&
+    bridge.effective_tools.length === allowed.size && new Set(bridge.effective_tools).size === allowed.size &&
+    bridge.effective_tools.every((name) => allowed.has(name)) &&
+    toolsets.filter((set) => set.enabled).every((set) => set.tools.length > 0 && set.tools.every((name) => allowed.has(name)))
+}
+
+export function createAgentWorker(db: Database, config: AgentConfig | null, runtime: Hermes | null,
+  jobs: ReturnType<typeof createJobStore>, retentionHours: number) {
+  const store = createAgentStore(db, config, retentionHours)
+  const controller = new AbortController()
+  let timer: NodeJS.Timeout | undefined
+  let pulse: Promise<void> | undefined
+  let sweepAt = 0
+
+  async function change(claim: Run, operation: (row: Run) => Parameters<Database['agentRun']['update']>[0]['data'] | null) {
+    return locked(db, async (tx) => {
+      const row = await tx.agentRun.findFirst({ where: {
+        id: claim.id, worker: claim.worker, leaseUntil: { gt: new Date() }, status: { in: active },
+      }, include: runDetails })
+      const data = row && operation(row)
+      return data ? tx.agentRun.update({ where: { id: claim.id }, data, include: runDetails }) : row
+    })
+  }
+
+  async function event(claim: Run, frame: HermesEvent) {
+    await change(claim, (row) => {
+      if (row.status === 'CANCEL_REQUESTED') return null
+      if (frame.seq !== null && row.sequence !== null && frame.seq <= row.sequence) return null
+      const gap = frame.seq === null || frame.seq > (row.sequence ?? 0) + 1
+      const streamGap = gap || row.streamGap
+      const text = streamGap ? '' : (row.output ?? '') + (frame.delta ?? '')
+      return {
+        sequence: frame.seq ?? row.sequence, cursor: frame.cursor ?? row.cursor, streamGap,
+        output: Buffer.byteLength(text) <= 32768 ? text : null,
+        revision: { increment: 1 },
+        ...(gap && !row.streamGap ? { events: audit(row, 'EVENT_GAP') } : {}),
+      }
+    })
+  }
+
+  async function finish(claim: Run, status: AgentStatus, reason: string | null, output?: string, metadata?: object) {
+    const changed = await change(claim, (row) => {
+      if (status === 'SUCCEEDED' && row.status === 'CANCEL_REQUESTED') {
+        return { ...store.finish(row, 'INTERRUPTED', 'CANCEL_UNCONFIRMED'), output: null }
+      }
+      const modelSteps = row.steps.filter((step) => step.kind === 'MODEL')
+      // Ein Runtime-Ergebnis allein ist kein Beleg für die Scheduler-Ausführung.
+      if (status === 'SUCCEEDED' && (!modelSteps.length || modelSteps.some((step) => step.job?.status !== 'SUCCEEDED') ||
+          row.steps.some((step) => step.kind === 'TOOL' && step.state === 'PENDING'))) {
+        return { ...store.finish(row, 'FAILED', 'AGENT_EXECUTION_UNVERIFIED'), output: null }
+      }
+      return { ...store.finish(row, status, reason), output: status === 'SUCCEEDED' ? output : null,
+        ...(metadata ? { runtime: json(metadata) } : {}) }
+    })
+    if (changed && changed.status !== 'SUCCEEDED' && !active.includes(changed.status)) await cancelChildren(changed)
+  }
+
+  async function cancelChildren(row: Run) {
+    await Promise.all(row.steps.filter((step) => step.jobId && step.job && !terminal(step.job.status))
+      .map((step) => jobs.cancel(step.jobId!, row.session.ownerId, false)))
+  }
+
+  function runStatus(status: NonNullable<Awaited<ReturnType<Hermes['status']>>>) {
+    return { provider: status.runtime?.provider ?? null, model: status.runtime?.model ?? null,
+      inputTokens: status.usage?.input_tokens ?? null, outputTokens: status.usage?.output_tokens ?? null }
+  }
+
+  async function observe(claim: Run) {
+    if (!config || !runtime || claim.profile !== config.signature) {
+      await finish(claim, claim.dispatchAt ? 'INTERRUPTED' : 'FAILED', 'AGENT_CONFIGURATION_CHANGED')
+      return
+    }
+    const signal = controller.signal
+    if (!claim.dispatchAt) {
+      let ready = false
+      try {
+        ready = Date.now() < claim.deadline.getTime() && claim.session.agent.enabled &&
+          claim.agentVersion === claim.session.agent.version && await handshake(runtime, config, signal)
+      } catch {
+        // Discovery ist eine lesende Prüfung. Der Lauf wurde noch nicht gesendet.
+      }
+      if (!ready) {
+        await finish(claim, 'FAILED', 'AGENT_RUNTIME_UNAVAILABLE')
+        return
+      }
+      const armed = await change(claim, (row) => row.status !== 'QUEUED' ? null : {
+        dispatchAt: new Date(), status: 'RUNNING', revision: { increment: 1 }, events: audit(row, 'DISPATCH'),
+      })
+      if (!armed || armed.status !== 'RUNNING' || !armed.payload) return
+      try {
+        const result = await runtime.submit(armed.payload, armed.idempotencyKey,
+          delegation(config, armed.id, armed.session.ownerId, armed.deadline), signal)
+        if (!result.runId) {
+          await finish(claim, result.status === 429 ? 'FAILED' : 'INTERRUPTED',
+            result.status === 429 ? 'RUNTIME_BUSY' : 'RUNTIME_IDEMPOTENCY_CONFLICT')
+          return
+        }
+        await change(claim, (row) => ({
+          runtimeId: result.runId!, payload: null, revision: { increment: 1 },
+          events: audit(row, result.replayed ? 'RUNTIME_REPLAY' : 'RUNTIME_ACCEPTED'),
+        }))
+      } catch {
+        if (!signal.aborted) await finish(claim, 'INTERRUPTED', 'DISPATCH_UNKNOWN')
+      }
+      return
+    }
+
+    if (!claim.runtimeId) {
+      await finish(claim, 'INTERRUPTED', 'DISPATCH_UNKNOWN')
+      return
+    }
+    let status: Awaited<ReturnType<Hermes['status']>>
+    const overdue = Date.now() >= claim.deadline.getTime()
+    try {
+      status = await runtime.status(claim.runtimeId, signal)
+    } catch (error) {
+      if (overdue) await finish(claim, 'INTERRUPTED', 'RUNTIME_TIMEOUT')
+      else if (['invalid_response', 'blocked', 'unauthorized'].includes(failureState(error))) {
+        await finish(claim, 'INTERRUPTED', 'RUNTIME_STATUS_INVALID')
+      }
+      return
+    }
+    if (!status || ['unknown', 'interrupted'].includes(status.status)) {
+      await finish(claim, 'INTERRUPTED', 'RUNTIME_STATE_UNKNOWN')
+      return
+    }
+    if ((claim.generation !== null && status.execution_generation != null && claim.generation !== status.execution_generation) ||
+        (claim.admissionId && status.admission_id && claim.admissionId !== status.admission_id) ||
+        (claim.runtimeSession && status.session_id && claim.runtimeSession !== status.session_id)) {
+      await finish(claim, 'INTERRUPTED', 'RUNTIME_IDENTITY_CHANGED')
+      return
+    }
+    const hasControls = Object.keys(status.pending_controls ?? {}).length > 0 ||
+      ['waiting_for_approval', 'waiting_for_tool'].includes(status.status)
+    if (status.status === 'cancelled' || status.status === 'failed') {
+      await finish(claim, status.status === 'cancelled' ? 'CANCELLED' : 'FAILED',
+        status.status === 'cancelled' ? claim.reason ?? 'RUNTIME_CANCELLED' : 'RUNTIME_FAILED', undefined, runStatus(status))
+      return
+    }
+    if (claim.status === 'CANCEL_REQUESTED' || overdue || hasControls || !claim.session.agent.enabled ||
+        claim.agentVersion !== claim.session.agent.version) {
+      await cancelChildren(claim)
+      const armed = await change(claim, (row) => row.controlAt ? null : {
+        controlAt: new Date(), status: 'CANCEL_REQUESTED', revision: { increment: 1 },
+        reason: row.reason ?? (overdue ? 'RUNTIME_TIMEOUT' : hasControls ? 'RUNTIME_CONTROL_UNSUPPORTED' : 'AGENT_DISABLED'),
+        events: audit(row, 'STOP_REQUESTED'),
+      })
+      if (armed?.controlAt && !claim.controlAt) await runtime.cancel(claim.runtimeId, status.status === 'queued', signal).catch(() => false)
+      if (overdue || status.status === 'completed' ||
+          (claim.controlAt && Date.now() - claim.controlAt.getTime() >= 15000)) {
+        await finish(claim, 'INTERRUPTED', 'CANCEL_UNCONFIRMED')
+      }
+      return
+    }
+    if (status.status === 'completed') {
+      const output = status.output
+      if (typeof output !== 'string' || Buffer.byteLength(output) > 32768) {
+        await finish(claim, 'FAILED', 'RUNTIME_OUTPUT_INVALID')
+      } else {
+        await finish(claim, 'SUCCEEDED', null, output, runStatus(status))
+      }
+      return
+    }
+    if (!['queued', 'running'].includes(status.status)) {
+      await finish(claim, 'INTERRUPTED', 'RUNTIME_STATE_UNKNOWN')
+      return
+    }
+    await change(claim, () => ({ runtimeSession: status.session_id ?? claim.runtimeSession,
+      admissionId: status.admission_id ?? claim.admissionId, generation: status.execution_generation ?? claim.generation }))
+    // Kurze SSE-Zeitfenster lassen Status- und Stop-Abfragen auch ohne Events weiterlaufen.
+    try {
+      await runtime.events(claim.runtimeId, claim.cursor,
+        AbortSignal.any([signal, AbortSignal.timeout(1600)]), (frame) => event(claim, frame))
+    } catch {
+      // Beim nächsten Claim wird Status vor der Wiederverbindung gelesen.
+    }
+  }
+
+  async function once() {
+    if (sweepAt <= Date.now()) {
+      sweepAt = Date.now() + 15000
+      await store.expire()
+      const cancelled = await db.agentRun.findMany({ where: { status: { in: ['FAILED', 'INTERRUPTED', 'CANCELLED'] },
+        steps: { some: { job: { status: { in: ['QUEUED', 'WAITING_RESOURCES', 'RUNNING'] } } } } },
+        take: 16, include: runDetails })
+      for (const run of cancelled) await cancelChildren(run)
+    }
+    const claims = await Promise.all(Array.from({ length: 2 }, () => store.claim(randomUUID())))
+    await Promise.all(claims.map(async (claim) => {
+      if (!claim) return
+      try {
+        await observe(claim)
+      } finally {
+        await db.agentRun.updateMany({ where: { id: claim.id, worker: claim.worker },
+          data: { worker: null, leaseUntil: null } })
+      }
+    }))
+  }
+  return {
+    once,
+    start() {
+      if (timer || controller.signal.aborted) return
+      timer = setInterval(() => {
+        pulse ??= once().catch(() => log('error', 'agent_orchestration_unavailable')).finally(() => { pulse = undefined })
+      }, 1000)
+    },
+    async stop() {
+      clearInterval(timer)
+      controller.abort()
+      await pulse
+    },
+  }
+}

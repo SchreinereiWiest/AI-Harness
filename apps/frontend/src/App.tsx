@@ -3,7 +3,7 @@ import { AuthProvider } from './auth/AuthProvider'
 import { useAuth } from './auth/context'
 import { AppShell } from './components/AppShell'
 import { EmptyState, ErrorState, LoadingState } from './components/States'
-import { placeholders } from './navigation'
+import { Agents } from './pages/Agents'
 import { Assistant } from './pages/Assistant'
 import { Tasks } from './pages/Tasks'
 import { Compute } from './pages/Compute'
@@ -46,16 +46,7 @@ export default function App() {
               <Route path="/modelle" element={<Models />} />
               <Route path="/integrationen" element={<Integrations />} />
               <Route path="/einstellungen" element={<Settings />} />
-              {placeholders.map(({ to, label }) => (
-                <Route key={to} path={to} element={
-                  <>
-                    <div className="page-heading"><h1>{label}</h1></div>
-                    <EmptyState title="Noch nicht implementiert">
-                      Dieser Bereich wird in einem späteren Meilenstein ergänzt.
-                    </EmptyState>
-                  </>
-                } />
-              ))}
+              <Route path="/agents" element={<Agents />} />
               <Route path="*" element={<EmptyState title="Seite nicht gefunden">Wähle einen Bereich in der Navigation.</EmptyState>} />
             </Route>
           </Route>

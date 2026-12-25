@@ -9,9 +9,11 @@ export const metadata = {
   nodeId: true, nodeName: true, assignedDigest: true, usage: true, events: true,
   createdAt: true, startedAt: true, firstOutputAt: true, finishedAt: true, payloadUntil: true,
   retryOfId: true, reservedMiB: true, held: true,
+  agentStep: { select: { runId: true } },
 } as const
 
-export function view(row: Pick<InferenceRow, keyof typeof metadata>, userId: string): JobView {
+export function view(row: Pick<InferenceRow, Exclude<keyof typeof metadata, 'agentStep'>> &
+  { agentStep?: { runId: string } | null }, userId: string): JobView {
   const provider = row.usage as Partial<JobUsage> | null
   const stop = row.finishedAt?.getTime() ?? Date.now()
   const started = row.startedAt?.getTime()
@@ -24,7 +26,8 @@ export function view(row: Pick<InferenceRow, keyof typeof metadata>, userId: str
     reason: row.reason, decision: row.decision, createdAt: row.createdAt.toISOString(),
     startedAt: row.startedAt?.toISOString() ?? null, finishedAt: row.finishedAt?.toISOString() ?? null,
     retryOfId: row.retryOfId, reservedMiB: row.reservedMiB, held: row.held,
-    canRetry: own && terminal(row.status) && Boolean(row.payloadUntil && row.payloadUntil.getTime() > Date.now()),
+    agentRunId: row.agentStep?.runId,
+    canRetry: own && !row.agentStep && terminal(row.status) && Boolean(row.payloadUntil && row.payloadUntil.getTime() > Date.now()),
     events: timeline(row),
     usage: {
       queueMs: (started ?? stop) - row.createdAt.getTime(),

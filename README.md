@@ -238,3 +238,56 @@ Ein Abbruch oder Lease-Verlust nach möglichem Dispatch kann Provider-Last hinte
 ### Abnahme mit Testdaten
 
 `pnpm test` deckt Mock-Provider und Protokollregeln ab. Mit `TEST_DATABASE_URL` für eine separate migrierte PostgreSQL-Instanz laufen zusätzlich Claims, Reservierungen, Ownership, SSE, Abbruch und Retention. Die manuelle Live-Abnahme erfolgt durch den Betreiber nach der gesicherten Node-Freigabe und mit nicht vertraulichen Testeingaben. Im Assistant einen Chat streamen, einen zweiten Auftrag einreihen und einen wartenden Auftrag abbrechen. Ein freigegebenes Embedding-Modell anschließend mit einem kurzen Text prüfen. Dazu Zuordnung, Timing und GPU-Telemetrie neben dem Auftrag kontrollieren.
+
+## M3 – Agent Orchestration
+
+In **Assistant → Agent** startet ein angemeldetes Konto Aufträge und setzt eigene Sitzungen fort. **Aufgaben** verlinkt Läufe über `?run=<id>` und M2-Kindaufträge über `?job=<id>`. Die Agent-Orchestrierung läuft im bestehenden Worker mit maximal zwei gleichzeitigen Run-Leases. Jeder Modellaufruf steht als regulärer M2-Kindauftrag unter demselben Eigentümer in der PostgreSQL-Queue. Nur M2 reserviert GPU-Speicher. Unklare Dispatches werden abgeglichen, soweit eine Runtime-ID vorliegt. Ohne bestätigte Zuordnung endet der Lauf als unterbrochen und seine Sitzung bleibt für Wiederholungen gesperrt.
+
+### Betreiberkonfiguration
+
+Den Runtime-Pin als konkrete Hermes-Version oder Commit des freigegebenen Builds samt dazu passendem Adapter dokumentieren. Auf NixOS einen eigenen unprivilegierten Dienst mit dediziertem State und eingeschränktem Dateizugriff betreiben. Der Hermes-API-Port lauscht auf Loopback. Am internen HTTPS-Proxy Bearer-Authentifizierung und die Egress-Quellen der Harness-Pods erlauben. Die öffentliche Oberfläche bleibt eine getrennte Origin. Ausgehenden Verkehr des Runtime-Dienstes auf das autorisierte Harness-Gateway beschränken. Shell-, Datei-, Browser-, Netzwerk-, Hosted-, Standard-MCP- und Plugin-Tools sowie autonome Zeitpläne deaktivieren. Ausschließlich die synthetischen registrierten Werkzeuge am verifizierten Adapter laden. Effektive Tools inklusive MCP und Neben-Clients vor der Freigabe prüfen. Health und Dienstzustand über den lokalen Service-Manager und den Harness-Verbindungstest kontrollieren. Die Produktivannahme setzt erfolgreiche Negativtests für Zertifikat, Credential, Pfade, Modelle und Egress voraus.
+
+API und Worker erhalten dieselbe `COMPUTE_TARGETS`-Freigabe, dieselbe interne CA über `NODE_EXTRA_CA_CERTS`, falls nötig, und die folgende Betreiberkonfiguration. Der Eintrag kommt zusätzlich zu den bestehenden M1-/M2-Zielen in die Allowlist.
+
+~~~json
+{"service":"hermes","url":"https://runtime.example.test:8443","addresses":["192.0.2.10"],"tokenEnv":"COMPUTE_SECRET_HERMES"}
+~~~
+
+`AGENT_RUNTIME` ist ein JSON-Objekt. Die folgenden Werte sind synthetische Platzhalter. `runtimeModel` identifiziert die Hermes-Discovery. `alias` bezeichnet das Modell aus Sicht des Hermes-Providers. `model` verweist auf den registrierten M2-Node und dessen bestätigten Modell-Digest. Dessen Richtlinie benötigt `agent: true`, `kinds: ["CHAT"]`, den Digest und einen gemessenen `memoryMiB`-Wert. `agentTools: true` setzt einen erfolgreichen Tool-Contract-Test dieses Modells voraus. Das direkt bedienbare M2-Chatlimit bleibt bei 32.768. Service-Kontext, tatsächliche Eingabebytes und das Ausgabelimit werden separat begrenzt.
+
+~~~json
+{
+  "url": "https://runtime.example.test:8443",
+  "pin": "operator-approved-runtime-pin",
+  "runtimeModel": "hermes-agent",
+  "alias": "agent-model",
+  "model": {"nodeId":"00000000-0000-4000-8000-000000000001","name":"local-model:fixture","digest":"fixture-digest"},
+  "context": 8192,
+  "output": 256,
+  "timeoutMs": 180000,
+  "modelCalls": 6,
+  "toolCalls": 2,
+  "tools": ["demo_status","demo_draft"],
+  "thinking": false
+}
+~~~
+
+`COMPUTE_SECRET_HERMES` ist der Bearer für den ausgehenden Proxy. `AGENT_GATEWAY_TOKEN` ist ein eigener zufälliger 64-stelliger Hexwert für eingehende Modell- und Tool-Aufrufe. `AGENT_DELEGATION_KEY` ist ein anderer zufälliger 64-stelliger Hexwert und verbleibt ausschließlich in API und Worker. Die Zugangsdaten kommen aus dem privaten Secret. Bei TLS-Terminierung an einem vertrauenswürdigen Reverse-Proxy enthält `AGENT_GATEWAY_PROXY_IPS` dessen direkte numerische Quelladressen. Der Proxy überschreibt `X-Forwarded-Proto` und beschränkt `/api/agent-gateway/` auf die Runtime. Der Harness akzeptiert diesen Header ausschließlich von explizit freigegebenen direkten Peers. Secrets, CA und die ConfigMap müssen beim Pod-Neustart verfügbar sein.
+
+### Vertrag für den isolierten Node-Adapter
+
+Der getestete native Hermes-Vertrag umfasst `GET /v1/models`, `GET /v1/capabilities`, `GET /v1/toolsets`, `POST /v1/runs`, `GET /v1/runs/{id}`, `GET /v1/runs/{id}/events` sowie die eng freigegebenen POST-Pfade `stop` und `cancel`. Beim POST bleiben `{"input":"…"}` und der stabile `Idempotency-Key` erhalten. Der Harness speichert Run-ID und Dispatch-Zustand und fragt nach einem SSE-Reconnect zuerst Status ab. `output` ist das definitive Ergebnis. Der Adapter ignoriert Reasoning-Felder und unterscheidet leere Runtime-Attribution von den gemessenen M2-Kindjobs.
+
+Der deployte Hermes-Pin muss pro Run einen isolierten Provider-Client oder eine belegbar gebundene Bridge erlauben. Statische Custom-Provider-Header belegen diese Zuordnung allein nicht. Der schmale Node-Adapter übernimmt beim Submit `Idempotency-Key` als Harness-Run-ID und `X-Harness-Delegation` als kurzlebigen Wert. Er bindet beide an diese Ausführung, entfernt sie vor dem nativen API-Aufruf, speichert sie weder in Prompt noch Logs und leitet sie ausschließlich an das konfigurierte Gateway weiter. Der Adapter muss bei jeder Modellanfrage einen stabilen, aufrufbezogenen `Idempotency-Key` verwenden. Bei mehrdeutiger Zuordnung lehnt er den Aufruf ab. Für einen erfolgreich verifizierten Pin meldet er in den Capabilities zusätzlich:
+
+~~~json
+{"harness_bridge":{"contract":"run-bound-v1","pin":"operator-approved-runtime-pin","model_gateway_only":true,"effective_tools":["demo_status","demo_draft"],"autonomous_jobs":false}}
+~~~
+
+Dieses Feld setzt eine tatsächlich geprüfte Betriebsgrenze voraus. Der Harness startet ohne diese Zusicherung keine Runs. Der Node-Adapter darf sie insbesondere erst melden, wenn direkter Ollama-Zugriff, Cloud-Fallbacks und weitere Tool-/Modellpfade unterbunden sind. Ein dauerhaft gemeinsam genutztes Header-Set genügt dafür nicht. Direkte Open-WebUI-Last bleibt außerhalb der Harness-Scheduler-Kontrolle.
+
+Die Bridge ruft `POST /api/agent-gateway/v1/chat/completions` mit ihrem Bearer, `X-Harness-Run`, `X-Harness-Delegation` und `Idempotency-Key` auf. Die Fassade unterstützt Text-Chats, Streaming, Usage und registrierte Funktionsaufrufe mit Tool-Ergebnissen. Die Bridge übergibt ausschließlich unterstützte Felder. Für die synthetischen Werkzeuge ruft der registrierte Tool-Adapter `POST /api/agent-gateway/tools/{name}` mit demselben Run-Kontext auf. Der Schlüssel ist dabei die zurückgelieferte Tool-Call-ID. Als Argument ist ausschließlich `{"reference":"demo-a"}` oder `{"reference":"demo-b"}` erlaubt. `demo_draft` antwortet bis zur Entscheidung mit 202. Der Adapter wiederholt ausschließlich denselben Aufruf mit unveränderten Argumenten. Genehmigung oder Ablehnung erfolgt durch den Eigentümer am Run im Harness. Das Werkzeug liefert synthetische Daten, die als nicht vertrauenswürdige Tool-Ausgaben verarbeitet werden.
+
+### Abnahme
+
+`pnpm test` mit `TEST_DATABASE_URL` für eine isolierte, migrierte PostgreSQL-Instanz prüft den Hermes-Contract, Idempotenz, Wiederverbindung, M2-Claims, Eigentümerschaft und synthetische Freigaben. Der eingesetzte Node-Adapter und der reale Hermes-Pin werden separat durch den Betreiber geprüft. Dazu gehört ein Lauf mit gemessenem lokalem Modell und einem synthetischen Tool, ein bestätigter Abbruch, ein Test mit abgelehnter Freigabe und ein Neustart mit laufendem oder unklarem Run. Erst danach die Runtime unter **Integrationen** prüfen und aktivieren.

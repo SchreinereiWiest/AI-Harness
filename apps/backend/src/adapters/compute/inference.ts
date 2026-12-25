@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import type { InferenceRequest } from '@ai-harness/shared'
+import type { AgentMessage, AgentToolCall, ScheduledInference } from '@ai-harness/shared'
+import { isTool, tools, toolSchema } from '../../modules/agents/tool-catalog.js'
 import { decodeBody, RemoteFailure, type TargetClient } from './transport.js'
 import type { InferenceConfig } from '../../modules/inference/validation.js'
 
@@ -12,12 +14,12 @@ export interface ProviderUsage {
   outputPerSecond: number | null
 }
 
-type ProviderResult = { text: string | null; embeddings: number[][] | null; usage: ProviderUsage }
+type ProviderResult = { text: string | null; embeddings: number[][] | null; usage: ProviderUsage; toolCalls?: AgentToolCall[] }
 type Hooks = { delta: (text: string) => Promise<void>; dispatched: () => void }
 
 export interface InferenceProvider {
   readonly capabilities: readonly ('CHAT' | 'EMBED')[]
-  execute(url: string, model: string, request: InferenceRequest, signal: AbortSignal, hooks: Hooks): Promise<ProviderResult>
+  execute(url: string, model: string, request: ScheduledInference, signal: AbortSignal, hooks: Hooks): Promise<ProviderResult>
 }
 
 function number(value: unknown) {
@@ -61,25 +63,41 @@ const chatFrame = z.object({
   message: z.object({ content: z.string().optional(), tool_calls: z.array(z.unknown()).optional() }).optional(),
 })
 
-export async function readChat(body: AsyncIterable<Buffer>, delta: Hooks['delta']): Promise<ProviderResult> {
+const functionCall = z.object({ function: z.object({ name: z.string().max(48), arguments: z.unknown() }) })
+
+export async function readChat(body: AsyncIterable<Buffer>, delta: Hooks['delta'], limits?: {
+  tools: string[]; output: number; context: number
+}): Promise<ProviderResult> {
   const decoder = new TextDecoder('utf-8', { fatal: true })
   let pending = ''
   let text = ''
   let usage: ProviderUsage | undefined
   let frames = 0
+  const toolCalls: AgentToolCall[] = []
 
   async function frame(line: string) {
     if (!line.trim()) return
     if (line.length > 65536 || usage || ++frames > 12000) throw new RemoteFailure('invalid_response')
     const raw = jsonObject(line)
     const result = chatFrame.safeParse(raw)
-    if (!result.success || 'error' in raw || result.data.message?.tool_calls?.length) {
+    if (!result.success || 'error' in raw) {
       throw new RemoteFailure('invalid_response')
+    }
+    for (const rawCall of result.data.message?.tool_calls ?? []) {
+      const call = functionCall.safeParse(rawCall)
+      if (!call.success) throw new RemoteFailure('invalid_response')
+      const { name, arguments: args } = call.data.function
+      if (!limits?.tools.includes(name) || !isTool(name) || toolCalls.length >= 4) {
+        throw new RemoteFailure('invalid_response')
+      }
+      const parsed = tools[name].input.safeParse(args)
+      if (!parsed.success) throw new RemoteFailure('invalid_response')
+      toolCalls.push({ id: randomUUID(), name, arguments: parsed.data })
     }
     const content = result.data.message?.content
     if (content) {
       text += content
-      if (text.length > 100_000) throw new RemoteFailure('invalid_response')
+      if (text.length > 100_000 || (limits && Buffer.byteLength(text) > 32768)) throw new RemoteFailure('invalid_response')
       await delta(content)
     }
     if (result.data.done) usage = providerUsage(raw)
@@ -103,7 +121,9 @@ export async function readChat(body: AsyncIterable<Buffer>, delta: Hooks['delta'
   }
   await frame(pending)
   if (!usage) throw new RemoteFailure('invalid_response')
-  return { text, embeddings: null, usage }
+  if (limits && ((usage.outputTokens ?? 0) > limits.output ||
+      (usage.outputTokens ?? 0) + (usage.promptTokens ?? 0) > limits.context)) throw new RemoteFailure('invalid_response')
+  return { text, embeddings: null, usage, ...(toolCalls.length ? { toolCalls } : {}) }
 }
 
 export async function readEmbeddings(body: AsyncIterable<Buffer>, count: number): Promise<ProviderResult> {
@@ -127,13 +147,24 @@ export function createOllamaInference(client: Pick<TargetClient, 'infer'>, confi
         return client.infer(url, 'embed', { model, input: input.input, truncate: false, options },
           signal, budget, (body) => readEmbeddings(body, input.input.length), hooks.dispatched)
       }
+      const agent = 'agent' in input ? input : null
       return client.infer(url, 'chat', {
-        model, messages: input.messages, stream: true, think: input.thinking === true,
+        model, messages: agent ? agent.messages.map(ollamaMessage) : input.messages, stream: true, think: input.thinking === true,
+        ...(agent?.tools.length ? { tools: agent.tools.filter(isTool).map(toolSchema) } : {}),
         options: {
           ...options, num_predict: input.outputTokens,
-          ...(input.temperature === undefined ? {} : { temperature: input.temperature }),
+          ...('temperature' in input && input.temperature !== undefined ? { temperature: input.temperature } : {}),
         },
-      }, signal, budget, (body) => readChat(body, hooks.delta), hooks.dispatched)
+      }, signal, budget, (body) => readChat(body, hooks.delta, agent
+        ? { tools: agent.tools, output: agent.outputTokens, context: agent.contextTokens } : undefined), hooks.dispatched)
     },
   }
+}
+
+function ollamaMessage(message: AgentMessage) {
+  if ('calls' in message) return { role: message.role, content: message.content, tool_calls: message.calls.map((call) => ({
+    function: { name: call.name, arguments: call.arguments },
+  })) }
+  if (message.role === 'tool') return { role: 'tool', content: message.content, tool_name: message.name }
+  return message
 }

@@ -1,3 +1,4 @@
+import { AgentRuntime } from './Agents'
 import { RefreshCw } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../auth/context'
@@ -98,6 +99,7 @@ export function Compute() {
           <RefreshCw size={16} aria-hidden /> Aktualisieren
         </button>
       </div>
+      <AgentRuntime />
       {error && <ErrorState error={error.cause} retry={refresh} />}
       {!data && !error && <LoadingState />}
       {data?.length === 0 && <EmptyState title="Keine Compute-Nodes">Registrierte Nodes erscheinen hier mit ihrer Telemetrie.</EmptyState>}

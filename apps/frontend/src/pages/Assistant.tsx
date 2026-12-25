@@ -9,12 +9,24 @@ import { reasonText } from '../components/inferenceLabels'
 import { EmptyState, ErrorState, LoadingState } from '../components/States'
 import { activeJob, useJobStream } from '../hooks/useJobStream'
 import { usePolling } from '../hooks/usePolling'
+import { AgentComposer } from '../components/AgentRuns'
 
 function optionKey(option: InferenceOption) {
   return JSON.stringify(option.model)
 }
 
 export function Assistant() {
+  const [query] = useSearchParams()
+  return <>
+    <div className="action-row">
+      <Link to="/assistant" className="text-link">Direkte Inferenz</Link>
+      <Link to="/assistant?mode=agent" className="text-link">Agent</Link>
+    </div>
+    {query.get('mode') === 'agent' ? <><div className="page-heading"><h1>Assistant</h1></div><AgentComposer /></> : <DirectAssistant />}
+  </>
+}
+
+function DirectAssistant() {
   const { session } = useAuth()
   const admin = session.status === 'authenticated' && session.user.role === 'ADMIN'
   const [query, setQuery] = useSearchParams()

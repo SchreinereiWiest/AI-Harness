@@ -1,4 +1,4 @@
-import type { ComputeNodeStatus, InferenceRequest, ModelDeployment, NodeModels } from '@ai-harness/shared'
+import type { ComputeNodeStatus, ScheduledInference, ModelDeployment, NodeModels } from '@ai-harness/shared'
 import type { ComputeModule } from '../compute/index.js'
 import { inferenceConfiguration, type RegisteredNode } from '../compute/registry.js'
 
@@ -46,7 +46,7 @@ type Candidate = {
   exclusive: boolean
 }
 
-export function routeJob(input: InferenceRequest, nodes: Snapshot[], reservations: Reservation[]) {
+export function routeJob(input: ScheduledInference, nodes: Snapshot[], reservations: Reservation[]) {
   const candidates: Candidate[] = []
   const reasons = new Set<string>()
   for (const snapshot of nodes) {
@@ -61,7 +61,9 @@ export function routeJob(input: InferenceRequest, nodes: Snapshot[], reservation
       value.name === input.model.name && (!input.model.digest || value.digest === input.model.digest))
     const policy = model && policyFor(snapshot, model)
     if (!model || !policy || !policy.kinds.includes(input.kind) || input.contextTokens > policy.maxContext ||
-        (input.kind === 'CHAT' && input.thinking && !policy.thinking)) {
+        (input.kind === 'CHAT' && input.thinking && !policy.thinking) ||
+        ('agent' in input && (!policy.agent || !policy.memoryMiB || policy.digest !== input.model.digest ||
+          (input.tools.length > 0 && !policy.agentTools)))) {
       reasons.add('MODEL_NOT_ELIGIBLE')
       continue
     }
