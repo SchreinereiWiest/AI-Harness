@@ -78,7 +78,7 @@ Auf Systemen ohne passende native Prisma-Engine, etwa NixOS, stellt der Debian-b
 
 ## Images auf GitHub veröffentlichen
 
-`./build.sh` baut die Produktionstargets von Frontend und Backend mit Docker Buildx aus dem Repository-Root. Das Skript lädt die beiden Images in den lokalen Docker-Daemon und veröffentlicht sie anschließend in der GitHub Container Registry.
+`./build.sh` baut die Produktionstargets von Frontend, Backend und Hermes Node-Adapter mit Docker Buildx. Nach allen erfolgreichen Builds veröffentlicht das Skript die lokal geladenen Images in der GitHub Container Registry. Der Node-Adapter wird für `linux/amd64` gebaut und ist für die NixOS-Compute-Node vorgesehen.
 
 Melde dich für die Veröffentlichung mit einem GitHub-Konto an, das Pakete in der Organisation veröffentlichen darf. Für die Anmeldung über Docker benötigt dein klassischer persönlicher Zugriffstoken den Scope `write:packages`. Gib den Token bei der Passwortabfrage ein. [GitHub Container Registry](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
 
@@ -89,6 +89,9 @@ docker login ghcr.io
 
 - `ghcr.io/schreinereiwiest/ai-harness/frontend:latest`
 - `ghcr.io/schreinereiwiest/ai-harness/backend:latest`
+- `ghcr.io/schreinereiwiest/ai-harness/node-adapter:latest`
+
+Mit `./build.sh --build-only` bleiben alle Images lokal. `--node-adapter-only` wählt ausschließlich den Adapter aus. Für NixOS wird das Adapter-Image über seinen Digest referenziert. [OCI-Betrieb und Prüfungen](infrastructure/nixos/README.md#oci-variante)
 
 ## Kubernetes
 

@@ -1,5 +1,5 @@
 import asyncio
-from dataclasses import replace
+from dataclasses import asdict, replace
 import json
 import os
 from pathlib import Path
@@ -85,6 +85,24 @@ class EmptyStream:
 
 
 class WireTests(unittest.TestCase):
+    def test_listener_modes_are_distinct(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            cfg = asdict(settings(root)) | {"gateway_ip": "192.0.2.10"}
+            config = root / "adapter.json"
+
+            def load(listener, container=False):
+                config.write_text(json.dumps(cfg | {"listen": listener}, default=str))
+                return Settings.load(config, container=container)
+
+            self.assertEqual(load("127.0.0.1").listen, "127.0.0.1")
+            self.assertEqual(load("172.30.240.2", True).listen, "172.30.240.2")
+            for listener in ("0.0.0.0", "127.0.0.1", "::", "192.0.2.11"):
+                with self.assertRaises(ValueError):
+                    load(listener, True)
+            with self.assertRaises(ValueError):
+                load("172.30.240.2")
+
     def test_strict_request_and_scope(self):
         with tempfile.TemporaryDirectory() as path:
             cfg = settings(Path(path))

@@ -28,7 +28,7 @@
       nixosModules.default =
         { pkgs, ... }:
         {
-          imports = [ ./infrastructure/nixos/node-adapter.nix ];
+          imports = [ ./infrastructure/nixos/node-adapter.nix ./infrastructure/nixos/node-adapter-oci.nix ];
           services.harness-node-adapter.package = nixpkgs.lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.default;
         };
     };

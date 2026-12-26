@@ -1,0 +1,13 @@
+**
+!flake.nix
+!flake.lock
+!infrastructure/
+!infrastructure/nixos/
+!infrastructure/nixos/node-adapter-package.nix
+!infrastructure/nixos/node-adapter.nix
+!infrastructure/nixos/node-adapter-oci.nix
+!apps/
+!apps/node-adapter/
+!apps/node-adapter/src/
+!apps/node-adapter/src/harness_node_adapter/
+!apps/node-adapter/src/harness_node_adapter/*.py

@@ -94,3 +94,61 @@ Zum Deaktivieren neue Läufe im Harness sperren, laufende Aufträge kontrolliert
 M3 behandelt Texte, Kunden-, Firmen- und Finanzdaten, Dateiinhalte und Tool-/RAG-Ergebnisse standardmäßig als `LOCAL_ONLY`. Das gilt entlang Agent-Run, Kindauftrag und späteren Artefakten. Hermes darf eine Absicht vorschlagen. Policy, Freigabe, Egress und Audit bleiben beim Harness. Unbekannte Herkunft bleibt für externe Übertragung gesperrt. Modellantworten und Prompts erteilen keine Exportfreigabe. Volllast und Ausfälle lösen keinen Cloud-Fallback aus.
 
 M6 kann einen eigenen externen Design-Job mit typisiertem, lokal erzeugtem Minimal-Payload und Feld-Allowlist vorsehen. Rohdaten, Sessionverläufe, Tool-Ergebnisse, Identifikatoren und Bilder aus Kundendaten bleiben lokal. Vor Export braucht es geprüfte Provenienz und eine Freigabe der exakten Payload, des Providers, Modells und Budgets durch einen berechtigten Nutzer. Unabhängige Egress-Kontrolle und Audit sichern diese Entscheidung ab. Die Prüfung der Anbieterbedingungen und der Datenminimierung gehört zur Umsetzung von M6.
+
+## OCI-Variante
+
+`./build.sh` baut und veröffentlicht standardmäßig alle drei Images. Für den Adapter allein verwende `./build.sh --node-adapter-only`. Beide Veröffentlichungswege sind manuell. Der lokale Testpfad lautet:
+
+~~~bash
+bash -n build.sh
+./build.sh --build-only --node-adapter-only
+docker image inspect ghcr.io/schreinereiwiest/ai-harness/node-adapter:latest \
+  --format '{{.Os}}/{{.Architecture}} {{.Config.User}} {{json .Config.Labels}}'
+docker run --rm --network none --read-only --cap-drop ALL \
+  --security-opt no-new-privileges ghcr.io/schreinereiwiest/ai-harness/node-adapter:latest --help
+~~~
+
+Das Produktionsimage enthält die über `flake.lock` gepinnte Nix-Runtimeclosure. Der Builder übernimmt ausschließlich freigegebene Quellen. Der startende Container benötigt nur die lokale Image-Closure, die Runtime-Konfiguration und den zugelassenen HTTPS-Rückkanal. Das Adapter-Image ist ein einzelnes `linux/amd64`-Image. Buildx-Provenance ist für diesen GHCR-Push deaktiviert. OCI-Labels geben Quelle, Adapterversion, Hermes-Commit und den Quellstand an. Der Revisionswert markiert einen abweichenden Arbeitsbaum. Frontend und Backend behalten ihre bisherigen Build- und Push-Kommandos.
+
+Nach dem manuellen Push liefert `docker buildx imagetools inspect ghcr.io/schreinereiwiest/ai-harness/node-adapter:latest` den Registry-Digest. Der Betreiber setzt diesen Digest in seiner privaten NixOS-Konfiguration:
+
+~~~nix
+{
+  # Den vorhandenen Docker- und nftables-Betrieb der Node voraussetzen.
+  virtualisation.oci-containers.backend = "docker";
+
+  services.harness-node-adapter = {
+    enable = false;
+    alias = "local-agent-fixture";
+    gateway = {
+      url = "https://gateway.example.test:443";
+      ip = "192.0.2.10";
+      caFile = "/run/harness-public-ca/ca.pem";
+    };
+    credentials = {
+      proxyTokenFile = "/run/secrets/harness-hermes-proxy";
+      gatewayTokenFile = "/run/secrets/harness-agent-callback";
+    };
+    textApproved = false;
+    toolsApproved = false;
+  };
+
+  services.harness-node-adapter-oci = {
+    enable = false;
+    image = "ghcr.io/schreinereiwiest/ai-harness/node-adapter@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    hostPort = 18442;
+  };
+}
+~~~
+
+Das Modul verwendet eine dedizierte Docker-Bridge und prüft vor dem Start deren IPv4-Belegung sowie die Anwesenheit der eigenen nftables-Tabelle. Wähle bei Konflikten ein unbenutztes privates Subnetz. Die frühen Filterketten erlauben vom Adapter genau TCP zur gepinnten Gateway-IP und zum konfigurierten Port, Rückverkehr für den Callback sowie Antworten an den Host-Proxy. Übriger weitergeleiteter Verkehr und Verbindungen zum Host werden verworfen. IPv6 ist auf der Bridge deaktiviert. Die Docker-DNS-Weiterleitung verwendet den Container-Loopback ohne externen Resolver. Der Adapter löst den Gateway-Host über seine geprüfte IP auf und prüft das TLS-Zertifikat gegen den Hostnamen. Prüfe die installierten Regeln auch bei Firewall-Neuladen und nach Docker-Neustart.
+
+Der Caddy-Listener zeigt über Host-Loopback auf den publizierten Port. Im Container wird nur die feste private Bridge-Adresse gebunden. Die Zugangsdaten bindet Docker einzeln aus geschützten Runtime-Dateien ein. Provisioniere die Dateien für UID 10000 lesbar und vor anderen Konten geschützt. Konfiguration, CA und Zugangsdaten sind schreibgeschützt eingehängt. Der Ledger liegt unter `/var/lib/harness-adapter-oci` auf dem Host. Run-Verzeichnisse und `/tmp` sind begrenzte Tmpfs-Mounts. Der Container läuft als UID 10000 mit schreibgeschütztem Root-Dateisystem und ohne zusätzliche Capabilities. Der native Adapter und das OCI-Modul sind gegenseitig ausschließend.
+
+### Startgrenze und Abnahme
+
+Das OCI-Modul setzt Rootful Docker, Host-nftables und eine Runtime voraus, die Bubblewrap unter den geltenden seccomp-/LSM-Regeln in **unprivilegierten** verschachtelten Namespaces zulässt. Der Adapter beendet den Start bei fehlgeschlagenem Namespace- und Runtime-Preflight. Der eingebaute Healthcheck fragt den Dienst ab. `/ready` bleibt bis zur freigegebenen Textkonfiguration gesperrt. Auf dem lokalen Docker-Testhost mit Standard-seccomp verweigerte Bubblewrap das Anlegen des Namespaces. Das Image ließ sich bauen, die OCI-Run-Abnahme blieb an dieser Stelle blockiert. Die native NixOS-Variante bleibt der vorgesehene Betriebsweg, falls der OCI-Sandbox-Nachweis scheitert. Eine Freigabe erfordert einen erfolgreichen Test unter der tatsächlich eingesetzten Policy.
+
+Für eine geeignete, eng geprüfte Runtime-Policy teste lokal zuerst mit einem synthetischen HTTPS-Harness. Prüfe Zertifikat, Credential- und Pfadfehler, Status, SSE, idempotenten Retry, Abbruch, Restart und den privaten Run-Socket. Prüfe aus dem äußeren Container und aus dem inneren Hermes-Netz gezielt Verbindungen zum Host, zum nativen Ollama-Port, zu anderen Containern, zu DNS und zu externen Zielen als Negativfälle. Prüfe außerdem, dass weder Host-Home noch fremde Dienstdateien eingehängt sind. Erst danach die Betreiberabnahmen aus #11 und #12 mit den tatsächlichen Pods und synthetischen Eingaben durchführen.
+
+Für Rollback neue Runs im Harness sperren, laufende Aufträge und M2-Kindjobs abgleichen, dann zum vorherigen Digest wechseln oder den OCI-Dienst deaktivieren und den nativen Dienst separat starten. Der OCI-Ledger bleibt erhalten. Der Laufzeitwechsel bestätigt keine auf der vorherigen Runtime unterbrochenen Läufe.

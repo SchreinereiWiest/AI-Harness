@@ -3,6 +3,7 @@ import logging
 import os
 from pathlib import Path
 import sys
+from http.client import HTTPConnection
 
 from aiohttp import ClientSession, web
 
@@ -13,7 +14,7 @@ from .security import Settings, token_from
 
 
 async def make_app(args):
-    settings = Settings.load(args.config)
+    settings = Settings.load(args.config, container=args.container)
     credentials = args.credentials
     inbound = token_from(credentials / "hermes-proxy-token")
     outbound = token_from(credentials / "harness-gateway-token")
@@ -43,6 +44,8 @@ async def make_app(args):
 
 def main():
     parser = ArgumentParser()
+    parser.add_argument("--container", action="store_true")
+    parser.add_argument("--check-health", action="store_true")
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--credentials", type=Path, default=os.environ.get("CREDENTIALS_DIRECTORY"))
     parser.add_argument("--bubblewrap", required=True)
@@ -53,7 +56,16 @@ def main():
     os.umask(0o077)
     logging.disable(logging.CRITICAL)
     try:
-        settings = Settings.load(args.config)
+        settings = Settings.load(args.config, container=args.container)
+        if args.check_health:
+            connection = HTTPConnection(settings.listen, settings.port, timeout=1)
+            try:
+                connection.request("GET", "/health")
+                if connection.getresponse().status != 200:
+                    sys.exit(1)
+            finally:
+                connection.close()
+            return
         if args.credentials is None:
             raise ValueError("credentials unavailable")
         web.run_app(make_app(args), host=settings.listen, port=settings.port, access_log=None, print=None,

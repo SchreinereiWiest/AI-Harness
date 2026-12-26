@@ -21,6 +21,7 @@ TERMINAL = frozenset({"completed", "failed", "cancelled", "interrupted", "unknow
 ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 ALIAS = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 HEX = re.compile(r"[a-f0-9]{64}")
+CONTAINER_NETWORKS = tuple(map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 
 
 class Refusal(Exception):
@@ -128,7 +129,7 @@ class Settings:
     tools_approved: bool
 
     @classmethod
-    def load(cls, path):
+    def load(cls, path, *, container=False):
         data = strict_json(path.read_bytes())
         expected = set(cls.__dataclass_fields__)
         if not isinstance(data, dict) or set(data) != expected:
@@ -147,7 +148,13 @@ class Settings:
         if numeric is not None and numeric != ip:
             raise ValueError("gateway IP does not match the origin")
         tools = tuple(data["tools"])
-        if (not ALIAS.fullmatch(data["alias"]) or data["listen"] not in ("127.0.0.1", "::1") or
+        listen = data["listen"]
+        if container:
+            address = ipaddress.IPv4Address(listen)
+            allowed_listener = address != ip and any(address in network for network in CONTAINER_NETWORKS)
+        else:
+            allowed_listener = listen in ("127.0.0.1", "::1")
+        if (not ALIAS.fullmatch(data["alias"]) or not allowed_listener or
                 not set(tools) <= TOOLS or len(tools) != len(set(tools)) or
                 type(data["text_approved"]) is not bool or type(data["tools_approved"]) is not bool or
                 (tools and not (data["text_approved"] and data["tools_approved"]))):
