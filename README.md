@@ -241,6 +241,8 @@ Ein Abbruch oder Lease-Verlust nach möglichem Dispatch kann Provider-Last hinte
 
 ## M3 – Agent Orchestration
 
+Der [Hermes Node-Adapter](apps/node-adapter/README.md) und das [NixOS-Modul mit Betreiber-Runbook](infrastructure/nixos/README.md) gehören zu diesem Repository. Der gepinnte Dienst bleibt bis zur Betreiberfreigabe gesperrt.
+
 In **Assistant → Agent** startet ein angemeldetes Konto Aufträge und setzt eigene Sitzungen fort. **Aufgaben** verlinkt Läufe über `?run=<id>` und M2-Kindaufträge über `?job=<id>`. Die Agent-Orchestrierung läuft im bestehenden Worker mit maximal zwei gleichzeitigen Run-Leases. Jeder Modellaufruf steht als regulärer M2-Kindauftrag unter demselben Eigentümer in der PostgreSQL-Queue. Nur M2 reserviert GPU-Speicher. Unklare Dispatches werden abgeglichen, soweit eine Runtime-ID vorliegt. Ohne bestätigte Zuordnung endet der Lauf als unterbrochen und seine Sitzung bleibt für Wiederholungen gesperrt.
 
 ### Betreiberkonfiguration
@@ -262,7 +264,7 @@ API und Worker erhalten dieselbe `COMPUTE_TARGETS`-Freigabe, dieselbe interne CA
   "runtimeModel": "hermes-agent",
   "alias": "agent-model",
   "model": {"nodeId":"00000000-0000-4000-8000-000000000001","name":"local-model:fixture","digest":"fixture-digest"},
-  "context": 8192,
+  "context": 65536,
   "output": 256,
   "timeoutMs": 180000,
   "modelCalls": 6,

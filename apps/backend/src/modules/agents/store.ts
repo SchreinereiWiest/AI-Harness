@@ -127,7 +127,7 @@ export function createAgentStore(db: Database, config: AgentConfig | null, reten
         }) : null)
         if (!row) return null
         return tx.agentRun.update({ where: { id: row.id }, data: {
-          worker, startedAt: row.startedAt ?? now, leaseUntil: new Date(Date.now() + 20000),
+          worker, startedAt: row.startedAt ?? now, leaseUntil: new Date(Date.now() + 45000),
         }, include: runDetails })
       })
     },

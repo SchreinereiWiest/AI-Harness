@@ -7,3 +7,5 @@ dist/
 coverage/
 .vite/
 apps/backend/generated/
+__pycache__/
+.venv/

@@ -129,9 +129,9 @@ export function createAgentGateway(db: Database, config: AgentConfig | null, req
         const policy = node && inferenceConfiguration(node).models.find((value) =>
           value.name === config.model.name && value.digest === config.model.digest && value.kinds.includes('CHAT'))
         const enabledTools = data.tool_choice === 'none' ? [] : data.tools.map((tool) => tool.function.name)
-        if (!node?.enabled || !node.inferenceEnabled || node.inferenceDrain || !policy?.agent ||
+        if (!node?.enabled || !node.inferenceEnabled || node.inferenceDrain || !policy?.agent || policy.maxContext < config.context ||
             (enabledTools.length && !policy.agentTools) || (config.thinking && !policy.thinking)) throw forbidden()
-        const context = Math.min(config.context, policy.maxContext)
+        const context = config.context
         const outputTokens = Math.min(config.output, data.max_tokens ?? data.max_completion_tokens ?? config.output)
         const input = parseScheduledInference({ kind: 'CHAT', routing: 'MANUAL', agent: true, model: config.model,
           messages, contextTokens: context, outputTokens, thinking: config.thinking, tools: enabledTools }) as AgentModelRequest

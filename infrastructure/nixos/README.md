@@ -1,0 +1,96 @@
+# Betrieb des Hermes Node-Adapters
+
+Das Flake-Modul `nixosModules.default` installiert einen separaten Dienst auf der Compute-Node. Seine Voreinstellungen lassen Adapter und Textfreigabe deaktiviert. Verwende die Build- und Pin-Prüfung aus der [Adapter-Dokumentation](../../apps/node-adapter/README.md).
+
+## Node und Netzwerk
+
+~~~nix
+{
+  services.harness-node-adapter = {
+    # Einschalten für die isolierte Betreiberprüfung.
+    enable = false;
+    alias = "local-agent-fixture";
+    gateway = {
+      url = "https://gateway.example.test:443";
+      ip = "192.0.2.10";
+      caFile = "/run/harness-public-ca/ca.pem";
+    };
+    credentials = {
+      proxyTokenFile = "/run/secrets/harness-hermes-proxy";
+      gatewayTokenFile = "/run/secrets/harness-agent-callback";
+    };
+    textApproved = false;
+    toolsApproved = false;
+  };
+}
+~~~
+
+Der Dienst benötigt unprivilegierte User-Namespaces für Bubblewrap und ein aktives systemd-cgroup-IP-Filtering. Prüfe beides auf dem vorgesehenen NixOS-Kernel und im laufenden Dienst. Ein eigener DynamicUser, schreibgeschütztes Root-Dateisystem, verwaltete Verzeichnisse mit Modus 0700 und systemd-Credentials trennen Adapter, Runtime und fremde Dienste. Der Adapter beschränkt Netzwerkzugriff auf Loopback und die gepinnte Gateway-IP. Die TLS-URL bindet Host und Port und verwendet die explizite öffentliche CA. Der Hermes-Prozess hat einen eigenen Loopback ohne Host-Reachability und kennt keine Host-Gateway-Credentials. Der temporäre native State liegt in seinem Tmpfs. Der Adapter persistiert nur Wiederanlauf-Metadaten.
+
+`LoadCredential` liest die geheimen Originaldateien als Systemdienst. Lege sie etwa mit sops-nix oder einem vergleichbaren Runtime-Secret-Provider außerhalb des Nix-Stores an. Verwende für Proxy und Rückkanal zwei verschiedene zufällige 64-stellige Hexwerte. Nur das öffentliche CA-Zertifikat gehört auf die jeweilige Gegenseite. Der vorhandene produktive Hermes-Harness-Pfad muss auf den neuen Adapter zeigen. Entferne den parallelen Zugriff auf eine native Hermes-API aus diesem Pfad. Die übrigen Modell- und Testdienste bleiben getrennte Betreiberzugriffe.
+
+Der private Caddy-Listener verwendet ein Zertifikat für seinen DNS-Namen und beschränkt Quellen, Methoden sowie Pfade. Das folgende Beispiel setzt eine direkte Proxy-Quelladresse und TLS-Dateien als Betreiberplatzhalter ein. Der Adapter validiert den eingehenden Bearer. Auf Pod- und Hostebene erlaubst du nur die tatsächlich ankommenden Egress-Quellen.
+
+~~~caddyfile
+https://runtime.example.test:8443 {
+  tls /run/tls/runtime.pem /run/tls/runtime-key.pem
+
+  `read {
+    remote_ip 198.51.100.10
+    method GET
+    path_regexp ^/(health|ready|v1/(models|capabilities|toolsets|runs/[A-Za-z0-9_-]+(/events)?))$
+  }
+  handle `read {
+    reverse_proxy 127.0.0.1:18442 {
+      flush_interval -1
+    }
+  }
+
+  `write {
+    remote_ip 198.51.100.10
+    method POST
+    path_regexp ^/v1/runs(/[A-Za-z0-9_-]+/(stop|cancel))?$
+  }
+  handle `write {
+    reverse_proxy 127.0.0.1:18442
+  }
+
+  respond 404
+}
+~~~
+
+## Harness
+
+Die vorhandenen Deployments für API und Worker laden dieselbe private ConfigMap und dieselben Harness-Secrets per `envFrom`. Das folgende Fragment ist eine Vorlage für vorhandene Werte. `AGENT_RUNTIME` bleibt bis zur isolierten Betreiberprüfung leer. Ersetze die Platzhalter und ergänze die M1/M2-Einträge im selben Array.
+
+~~~yaml
+data:
+  COMPUTE_TARGETS: >-
+    [{"service":"hermes","url":"https://runtime.example.test:8443","addresses":["192.0.2.11"],"tokenEnv":"COMPUTE_SECRET_HERMES"}]
+  AGENT_RUNTIME: ""
+  AGENT_GATEWAY_PROXY_IPS: "198.51.100.22"
+  NODE_EXTRA_CA_CERTS: /run/harness-public-ca/ca.pem
+~~~
+
+`COMPUTE_SECRET_HERMES` entspricht dem auf der Node geladenen Proxy-Token. `AGENT_GATEWAY_TOKEN` entspricht dem getrennten Rückkanal-Token. `AGENT_DELEGATION_KEY` verbleibt bei API und Worker. Die interne Callback-Route `/api/agent-gateway/` braucht TLS und eine Quellenbeschränkung auf den Adapter. Der TLS-Proxy überschreibt `X-Forwarded-Proto`. Trage dafür nur die direkte Peer-Adresse ein, die die API tatsächlich sieht. Verwende für den Dispatcher genau die interne Gateway-Origin ohne Pfad und mit festem Port. Der HTTPS-Proxy darf nur die beiden registrierten Callback-Pfade an die Harness-API leiten.
+
+Die Textkonfiguration hält `thinking=false` und `toolCalls=0` sowie `tools=[]` fest. Verwende im Harness den im Adapter-README genannten Pin und `runtimeModel: "hermes-agent"`. `alias` muss exakt übereinstimmen. Hinterlege die registrierte Node-ID, den vollständigen Modell-Digest, die explizite Modellrichtlinie `agent: true` und den gemessenen `memoryMiB`-Wert. Hermes braucht zwischen 64.000 und 65.536 Kontexttokens. Wähle im Harness und im Adapter denselben tatsächlich getesteten Wert. M2 braucht dafür frische Telemetrie der betreffenden GPU. Miss kalte und warme Spitzenbelegung beim vorgesehenen Kontext, die Baseline und zusätzliche Reserve. Die Größe des Modellfiles und eine einzelne PS-Messung reichen dafür nicht aus.
+
+## Betreiber-Abnahme E3
+
+1. Prüfe im später verwendeten API- und Worker-Pod CA, Hostname, Egress zur Node, Berechtigung und exakt erlaubte Methoden und Pfade. Teste falschen Bearer, falsche CA, fremde Quelle und Zugriff auf die native API separat. Prüfe im isolierten Hermes-Prozess die Negativfälle für Host-Loopback, Cloud, fremde Zustandsverzeichnisse und unregistrierte Werkzeuge. Die Callback-Origin muss ausschließlich über die erwartete TLS-Proxy-Kette erreichbar sein.
+2. Aktiviere für die kontrollierte Testumgebung `textApproved` erst nach Prüfung der Isolationsgrenzen. Prüfe Readiness, signalisierte Pin-Version und leere effektive Toolliste. Konfiguriere danach die explizite Text-Policy in API und Worker und prüfe die Runtime unter **Integrationen**.
+3. Starte im Assistant einen kurzen synthetischen Textauftrag als berechtigter Benutzer. Kontrolliere über `/aufgaben?run=…` den verknüpften M2-Kindauftrag und dessen Direktlink. Protokolliere kalten und warmen Lauf mit Digest, Kontext, VRAM-Spitze und Reserve, TTFT, Laufzeit, tatsächlich gemessenen Tokens sowie Status/SSE und finaler Ausgabe. Prüfe, dass die Reservierung nach bestätigtem Abschluss frei wird. Einzelmessungen ergeben keinen SLO.
+4. Teste direkten Harness-Chat parallel zur Inferenz, einen zweiten Agent-Run (Busy), knappen VRAM, alte Telemetrie, geänderten Digest, Node-Drain, Netzunterbrechung sowie Abbruch und Neustart. Prüfe identischen Modellcallback, SSE-Reconnect und ausbleibende zweite GPU-Reservierung. Ein unbekannter Dispatch bleibt unterbrochen. Unsichere laufende M2-Claims werden nach M2-Regeln abgeglichen. Berücksichtige Open WebUI, ComfyUI und andere Fremdlast in der Messung.
+
+## Betreiber-Abnahme E4 und Deaktivierung
+
+Erst nach Text-Abnahme den Tool-Contract desselben Modell-Digests mit einem synthetischen Modellaufruf verifizieren. Für den kontrollierten Tool-Test `toolsApproved` aktivieren und im Node-Adapter sowie im Harness deckungsgleich `demo_status` und `demo_draft` zulassen. Das M2-Modell erhält `agentTools: true` nach seinem erfolgreichen Tool-Contract-Test. Prüfe Read, genehmigten und abgelehnten Draft separat. Teste Ablauf, Abbruch während der Freigabe, Neustart, unveränderte Wiederholung, veränderte Argumente, fremde IDs, fremde Benutzer und Admin-Sicht auf reine Betriebsmetadaten. Kontrolliere in Aufgaben die Kindjobs und den Freigabeverlauf. Das geprüfte effektive Toolset muss einschließlich aller Plugin-, MCP-, Memory- und Nebenpfade der Freigabe entsprechen.
+
+Zum Deaktivieren neue Läufe im Harness sperren, laufende Aufträge kontrolliert abbrechen und M2-Reservierungen prüfen. Danach den Adapter und seinen privaten TLS-Listener deaktivieren oder die vorherige sichere Betreiberkonfiguration wiederherstellen. Der Adapter markiert unklare Läufe nach Neustart als unterbrochen und behält die Replay-Zuordnung begrenzt. Ein Rollback darf den verwalteten Harness-Pfad nicht auf die direkte native Hermes-API zurücksetzen.
+
+## Datenschutzgrenze und Übergabe an M6
+
+M3 behandelt Texte, Kunden-, Firmen- und Finanzdaten, Dateiinhalte und Tool-/RAG-Ergebnisse standardmäßig als `LOCAL_ONLY`. Das gilt entlang Agent-Run, Kindauftrag und späteren Artefakten. Hermes darf eine Absicht vorschlagen. Policy, Freigabe, Egress und Audit bleiben beim Harness. Unbekannte Herkunft bleibt für externe Übertragung gesperrt. Modellantworten und Prompts erteilen keine Exportfreigabe. Volllast und Ausfälle lösen keinen Cloud-Fallback aus.
+
+M6 kann einen eigenen externen Design-Job mit typisiertem, lokal erzeugtem Minimal-Payload und Feld-Allowlist vorsehen. Rohdaten, Sessionverläufe, Tool-Ergebnisse, Identifikatoren und Bilder aus Kundendaten bleiben lokal. Vor Export braucht es geprüfte Provenienz und eine Freigabe der exakten Payload, des Providers, Modells und Budgets durch einen berechtigten Nutzer. Unabhängige Egress-Kontrolle und Audit sichern diese Entscheidung ab. Die Prüfung der Anbieterbedingungen und der Datenminimierung gehört zur Umsetzung von M6.

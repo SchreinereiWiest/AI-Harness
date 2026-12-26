@@ -1,0 +1,35 @@
+{
+  description = "AI Harness isolated Hermes Node adapter";
+
+  inputs = {
+    hermes.url = "github:NousResearch/hermes-agent/064c0c9df2d1df27a813b5978bcd11fd757dcb2d";
+    nixpkgs.follows = "hermes/nixpkgs";
+  };
+
+  outputs =
+    { self, hermes, nixpkgs }:
+    let
+      systems = [ "x86_64-linux" "aarch64-linux" ];
+    in
+    {
+      packages = nixpkgs.lib.genAttrs systems (
+        system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+          package = pkgs.callPackage ./infrastructure/nixos/node-adapter-package.nix {
+            hermesVenv = hermes.packages.${system}.minimal.hermesVenv;
+          };
+        in
+        {
+          default = package;
+          harness-node-adapter = package;
+        }
+      );
+      nixosModules.default =
+        { pkgs, ... }:
+        {
+          imports = [ ./infrastructure/nixos/node-adapter.nix ];
+          services.harness-node-adapter.package = nixpkgs.lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+        };
+    };
+}

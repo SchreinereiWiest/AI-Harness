@@ -203,7 +203,8 @@ export function createTargetClient(policy: TargetPolicy, timeoutMs: number, reso
           }
           break
       }
-      return exchange('hermes', baseUrl, path, signal, { total: 5000, connect: 2000 }, limitBytes, consume, body,
+      const total = operation === 'submit' ? 35000 : 5000
+      return exchange('hermes', baseUrl, path, signal, { total, connect: 2000 }, limitBytes, consume, body,
         undefined, { headers, statuses, sse: operation === 'events' })
     },
   }
