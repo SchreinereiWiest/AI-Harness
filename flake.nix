@@ -7,9 +7,16 @@
   };
 
   outputs =
-    { self, hermes, nixpkgs }:
+    {
+      self,
+      hermes,
+      nixpkgs,
+    }:
     let
-      systems = [ "x86_64-linux" "aarch64-linux" ];
+      systems = [
+        "x86_64-linux"
+        "aarch64-linux"
+      ];
     in
     {
       packages = nixpkgs.lib.genAttrs systems (
@@ -18,6 +25,8 @@
           pkgs = nixpkgs.legacyPackages.${system};
           package = pkgs.callPackage ./infrastructure/nixos/node-adapter-package.nix {
             hermesVenv = hermes.packages.${system}.minimal.hermesVenv;
+            hermesRevision = hermes.rev;
+            sourceRevision = self.rev or self.dirtyRev or "local-path";
           };
         in
         {
@@ -28,8 +37,10 @@
       nixosModules.default =
         { pkgs, ... }:
         {
-          imports = [ ./infrastructure/nixos/node-adapter.nix ./infrastructure/nixos/node-adapter-oci.nix ];
-          services.harness-node-adapter.package = nixpkgs.lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+          imports = [ ./infrastructure/nixos/node-adapter.nix ];
+          services.harness-node-adapter.package =
+            nixpkgs.lib.mkDefault
+              self.packages.${pkgs.stdenv.hostPlatform.system}.default;
         };
     };
 }

@@ -1,5 +1,6 @@
 import asyncio
 from dataclasses import asdict, replace
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -85,23 +86,26 @@ class EmptyStream:
 
 
 class WireTests(unittest.TestCase):
-    def test_listener_modes_are_distinct(self):
+    def test_listener_and_relay_use_loopback(self):
         with tempfile.TemporaryDirectory() as path:
             root = Path(path)
-            cfg = asdict(settings(root)) | {"gateway_ip": "192.0.2.10"}
+            cfg = asdict(settings(root))
             config = root / "adapter.json"
 
-            def load(listener, container=False):
-                config.write_text(json.dumps(cfg | {"listen": listener}, default=str))
-                return Settings.load(config, container=container)
+            def load(**changes):
+                config.write_text(json.dumps(cfg | changes, default=str))
+                return Settings.load(config)
 
-            self.assertEqual(load("127.0.0.1").listen, "127.0.0.1")
-            self.assertEqual(load("172.30.240.2", True).listen, "172.30.240.2")
-            for listener in ("0.0.0.0", "127.0.0.1", "::", "192.0.2.11"):
+            self.assertEqual(load().listen, "127.0.0.1")
+            self.assertEqual(load(listen="::1").listen, "::1")
+            for listener in ("0.0.0.0", "::", "172.30.240.2"):
                 with self.assertRaises(ValueError):
-                    load(listener, True)
+                    load(listen=listener)
+            for gateway_ip in ("127.0.0.2", "172.30.240.1", "192.0.2.10"):
+                with self.assertRaises(ValueError):
+                    load(gateway_ip=gateway_ip)
             with self.assertRaises(ValueError):
-                load("172.30.240.2")
+                load(gateway_url="https://192.0.2.10:18443")
 
     def test_strict_request_and_scope(self):
         with tempfile.TemporaryDirectory() as path:
@@ -213,6 +217,35 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                 repeat = await client.post("/v1/runs", headers=headers, json={"input": "fixture"})
                 self.assertEqual((await repeat.json())["status"], "interrupted")
                 self.assertEqual(fake.submissions, 1)
+
+    async def test_release_lock_covers_live_run_and_rejects_during_activation(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            cfg = settings(root)
+            lock_path = root / "runs.lock"
+            lock_path.touch()
+            runtime = FakeRuntime()
+            ledger = Ledger(root)
+            gateway = ModelGateway(cfg, CALLBACK, None)
+            adapter = RunAdapter(cfg, runtime, gateway, TOKEN, ledger, verified=True, run_lock=lock_path)
+            key = str(uuid.uuid4())
+            headers = {"Authorization": "Bearer " + TOKEN, "Idempotency-Key": key,
+                       "X-Harness-Delegation": PROOF}
+            async with TestClient(TestServer(adapter.mount())) as client:
+                with lock_path.open("rb") as update:
+                    fcntl.flock(update, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    busy = await client.post("/v1/runs", json={"input": "Fixture"}, headers=headers)
+                    self.assertEqual(await busy.json(), {"error": "adapter_maintenance"})
+                    self.assertEqual(busy.status, 503)
+                    self.assertIsNone(ledger.get(key))
+                    fcntl.flock(update, fcntl.LOCK_UN)
+                    accepted = await client.post("/v1/runs", json={"input": "Fixture"}, headers=headers)
+                    self.assertEqual(accepted.status, 202)
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(update, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    runtime.state = "completed"
+                    await asyncio.wait_for(adapter.observer, timeout=3)
+                    fcntl.flock(update, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     async def test_unverified_adapter_has_no_attestation(self):
         with tempfile.TemporaryDirectory() as path:

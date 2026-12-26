@@ -11,7 +11,7 @@ x-backend: &backend
     NODE_ENV: development
     HOST: 0.0.0.0
     PORT: '5100'
-    DATABASE_URL: "postgresql://harness:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/harness?schema=public"
+    DATABASE_URL: "postgresql://harness:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the Compose env file}@postgres:5432/harness?schema=public"
     APP_ORIGIN: "${APP_ORIGIN:-http://${HARNESS_DEV_HOST:-ai-harness.localhost}}"
     SESSION_TTL_HOURS: "${SESSION_TTL_HOURS:-12}"
   volumes:
@@ -73,7 +73,7 @@ services:
   backend:
     <<: *backend
     env_file:
-      - path: "${COMPUTE_SECRETS_FILE:-.env.compute-secrets}"
+      - path: "${COMPUTE_SECRETS_FILE:-${HOME}/.config/ai-harness/compute-secrets.env}"
         required: false
     environment:
       <<: [*backend-environment, *compute-environment]
@@ -111,7 +111,7 @@ services:
     <<: *backend
     profiles: [inference]
     env_file:
-      - path: "${COMPUTE_SECRETS_FILE:-.env.compute-secrets}"
+      - path: "${COMPUTE_SECRETS_FILE:-${HOME}/.config/ai-harness/compute-secrets.env}"
         required: false
     environment:
       <<: [*backend-environment, *compute-environment]
@@ -146,7 +146,7 @@ services:
     environment:
       POSTGRES_DB: harness
       POSTGRES_USER: harness
-      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the Compose env file}"
     volumes:
       - postgres-data:/var/lib/postgresql/data
     networks: [application]

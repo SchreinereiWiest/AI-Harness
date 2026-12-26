@@ -6,109 +6,341 @@
 }:
 let
   cfg = config.services.harness-node-adapter;
-  runtime = "/run/" + cfg.runtimeDirectory;
+  name = "harness-node-adapter";
+  table = "harness_adapter_native";
+  relayPort = toString cfg.gateway.port;
+  apiPort = toString cfg.port;
+  apiFamily = if cfg.listen == "::1" then "ip6" else "ip";
   state = "/var/lib/" + cfg.stateDirectory;
-  configuration = pkgs.writeText "harness-node-adapter.json" (builtins.toJSON {
-    inherit (cfg) alias listen port context output timeout tools;
-    gateway_url = cfg.gateway.url;
-    gateway_ip = cfg.gateway.ip;
-    run_dir = runtime;
-    inherit state;
-    ca = cfg.gateway.caFile;
-    model_calls = cfg.modelCalls;
-    tool_calls = cfg.toolCalls;
-    text_approved = cfg.textApproved;
-    tools_approved = cfg.toolsApproved;
-  });
+  configuration =
+    runDirectory:
+    pkgs.writeText "harness-node-adapter.json" (
+      builtins.toJSON {
+        inherit (cfg)
+          alias
+          listen
+          port
+          context
+          output
+          timeout
+          tools
+          ;
+        gateway_url = "https://127.0.0.1:${relayPort}";
+        gateway_ip = "127.0.0.1";
+        run_dir = "/run/" + runDirectory;
+        inherit state;
+        ca = cfg.gateway.caFile;
+        model_calls = cfg.modelCalls;
+        tool_calls = cfg.toolCalls;
+        text_approved = cfg.textApproved;
+        tools_approved = cfg.toolsApproved;
+      }
+    );
+  packageCommand = lib.getExe cfg.package;
+  configArg = runDirectory: "--config ${configuration runDirectory}";
+  firewallUnit = "nftables.service";
+  verifyFirewall = pkgs.writeShellScript "verify-harness-adapter-firewall" ''
+    exec ${lib.getExe pkgs.nftables} list chain inet ${table} output >/dev/null
+  '';
+  dependency = "harness-adapter-firewall.service";
+  commonUnit = {
+    bindsTo = [
+      firewallUnit
+      dependency
+      cfg.gateway.unit
+    ];
+    after = [
+      firewallUnit
+      dependency
+      cfg.gateway.unit
+    ];
+    partOf = [ firewallUnit ];
+  };
+  hardening = {
+    User = name;
+    Group = name;
+    LoadCredential = [
+      "hermes-proxy-token:${cfg.credentials.proxyTokenFile}"
+      "harness-gateway-token:${cfg.credentials.gatewayTokenFile}"
+    ];
+    RuntimeDirectoryMode = "0700";
+    UMask = "0077";
+    TasksMax = 128;
+    CPUQuota = "200%";
+    MemoryMax = "2G";
+    MemorySwapMax = 0;
+    NoNewPrivileges = true;
+    CapabilityBoundingSet = "";
+    AmbientCapabilities = "";
+    ProtectSystem = "strict";
+    ProtectHome = true;
+    PrivateTmp = true;
+    PrivateDevices = true;
+    ProtectKernelModules = true;
+    ProtectControlGroups = true;
+    ReadOnlyPaths = [
+      "/sys"
+      "/tmp"
+      "/var/tmp"
+      "-/dev/shm"
+      "-/dev/mqueue"
+    ];
+    InaccessiblePaths = [
+      "-/run/dbus"
+      "-/run/systemd"
+      "-/run/user"
+      "-/run/docker.sock"
+      "-/run/podman"
+      "-/nix/var/nix/daemon-socket"
+      "-/srv"
+      "-/mnt"
+      "-/media"
+    ];
+    LockPersonality = true;
+    RestrictRealtime = true;
+    RestrictSUIDSGID = true;
+    SystemCallArchitectures = "native";
+    # bwrap writes uid_map/gid_map in the calling procfs and mounts a new procfs.
+    # A read-only /proc blocks the mapping, and masked procfs files can block the
+    # child mount. Host tunables retain kernel DAC and capability checks. Deny
+    # the kernel log syscall and hide host devices independently.
+    SystemCallFilter = [ "~syslog" ];
+    RestrictNamespaces = [
+      "user"
+      "mnt"
+      "pid"
+      "net"
+      "ipc"
+      "uts"
+      "cgroup"
+    ];
+    # bwrap uses NETLINK_ROUTE to bring up lo in each run namespace.
+    RestrictAddressFamilies = [
+      "AF_UNIX"
+      "AF_INET"
+      "AF_INET6"
+      "AF_NETLINK"
+    ];
+    IPAddressDeny = "any";
+    IPAddressAllow = [ "localhost" ];
+  };
   directoryName = lib.types.strMatching "[a-z][a-z0-9-]{0,20}";
+  localPath = lib.types.strMatching "/[A-Za-z0-9_./-]+";
+  deniedEndpoints = [
+    "127.0.0.1:11434"
+    "127.0.0.1:8443"
+    "127.0.0.1:8642"
+    "127.0.0.1:8080"
+    "127.0.0.1:8188"
+    "127.0.0.1:445"
+    "127.0.0.1:${apiPort}"
+    "[::1]:11434"
+    "[::1]:${relayPort}"
+    "192.0.2.1:443"
+    "[2001:db8::1]:443"
+  ]
+  ++ cfg.gateway.denyTCP;
 in
 {
   options.services.harness-node-adapter = {
-    enable = lib.mkEnableOption "the isolated Harness Node adapter for the pinned Hermes release";
-    package = lib.mkOption { type = lib.types.package; description = "The adapter package from the AI Harness flake."; };
-    listen = lib.mkOption { type = lib.types.enum [ "127.0.0.1" "::1" ]; default = "127.0.0.1"; };
-    port = lib.mkOption { type = lib.types.ints.between 1024 65535; default = 18442; };
+    enable = lib.mkEnableOption "the isolated native Harness Node adapter";
+    package = lib.mkOption {
+      type = lib.types.package;
+    };
+    runLock = lib.mkOption {
+      type = lib.types.nullOr localPath;
+      default = null;
+    };
+    uid = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 970;
+    };
+    apiClientUid = lib.mkOption { type = lib.types.ints.positive; };
+    gateway = {
+      port = lib.mkOption {
+        type = lib.types.ints.between 1024 65535;
+        default = 18443;
+      };
+      unit = lib.mkOption { type = lib.types.strMatching "[A-Za-z0-9_.-]+[.]service"; };
+      caFile = lib.mkOption { type = localPath; };
+      denyTCP = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+      };
+    };
+    listen = lib.mkOption {
+      type = lib.types.enum [
+        "127.0.0.1"
+        "::1"
+      ];
+      default = "127.0.0.1";
+    };
+    port = lib.mkOption {
+      type = lib.types.ints.between 1024 65535;
+      default = 18442;
+    };
     alias = lib.mkOption { type = lib.types.strMatching "[A-Za-z0-9_.:-]{1,128}"; };
-    stateDirectory = lib.mkOption { type = directoryName; default = "harness-node-adapter"; };
-    runtimeDirectory = lib.mkOption { type = directoryName; default = "harness-adapter"; };
-    concurrency = lib.mkOption { type = lib.types.enum [ 1 ]; default = 1; };
-    timeout = lib.mkOption { type = lib.types.ints.between 30 900; default = 180; };
-    context = lib.mkOption { type = lib.types.ints.between 64000 65536; default = 65536; };
-    output = lib.mkOption { type = lib.types.ints.between 64 2048; default = 256; };
-    modelCalls = lib.mkOption { type = lib.types.ints.between 1 12; default = 6; };
-    toolCalls = lib.mkOption { type = lib.types.ints.between 0 8; default = 0; };
+    stateDirectory = lib.mkOption {
+      type = directoryName;
+      default = name;
+    };
+    runtimeDirectory = lib.mkOption {
+      type = directoryName;
+      default = "harness-adapter";
+    };
+    timeout = lib.mkOption {
+      type = lib.types.ints.between 30 900;
+      default = 180;
+    };
+    context = lib.mkOption {
+      type = lib.types.ints.between 64000 65536;
+      default = 65536;
+    };
+    output = lib.mkOption {
+      type = lib.types.ints.between 64 2048;
+      default = 256;
+    };
+    modelCalls = lib.mkOption {
+      type = lib.types.ints.between 1 12;
+      default = 6;
+    };
+    toolCalls = lib.mkOption {
+      type = lib.types.ints.between 0 8;
+      default = 0;
+    };
     tools = lib.mkOption {
-      type = lib.types.listOf (lib.types.enum [ "demo_status" "demo_draft" ]);
+      type = lib.types.listOf (
+        lib.types.enum [
+          "demo_status"
+          "demo_draft"
+        ]
+      );
       default = [ ];
     };
-    textApproved = lib.mkOption { type = lib.types.bool; default = false; };
-    toolsApproved = lib.mkOption { type = lib.types.bool; default = false; };
-    gateway = {
-      url = lib.mkOption { type = lib.types.strMatching "https://[a-zA-Z0-9.-]+:[0-9]{1,5}"; };
-      ip = lib.mkOption { type = lib.types.strMatching "[0-9]{1,3}(\\.[0-9]{1,3}){3}"; };
-      caFile = lib.mkOption { type = lib.types.strMatching "/.*"; };
+    textApproved = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+    };
+    toolsApproved = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
     };
     credentials = {
-      proxyTokenFile = lib.mkOption { type = lib.types.strMatching "/.*"; };
-      gatewayTokenFile = lib.mkOption { type = lib.types.strMatching "/.*"; };
+      proxyTokenFile = lib.mkOption { type = localPath; };
+      gatewayTokenFile = lib.mkOption { type = localPath; };
     };
   };
 
   config = lib.mkIf cfg.enable {
     assertions = [
-      { assertion = cfg.output < cfg.context; message = "Harness output must fit the context."; }
-      { assertion = lib.unique cfg.tools == cfg.tools && (cfg.tools != [ ]) == (cfg.toolCalls > 0);
-        message = "Harness tool names must be distinct and match the tool-call budget."; }
-      { assertion = cfg.tools == [ ] || (cfg.textApproved && cfg.toolsApproved);
-        message = "Harness tools require the text and tool approvals."; }
-      { assertion = lib.all (path: !lib.hasPrefix "/nix/store/" path) [
-          cfg.credentials.proxyTokenFile cfg.credentials.gatewayTokenFile
-        ]; message = "Harness credentials must be provisioned outside the Nix store."; }
+      {
+        assertion = config.networking.nftables.enable && !config.networking.nftables.flushRuleset;
+        message = "Harness requires managed nftables rules without a global flush.";
+      }
+      {
+        assertion = cfg.uid != cfg.apiClientUid && cfg.port != cfg.gateway.port;
+        message = "Harness and Caddy must use distinct identities and listener ports.";
+      }
+      {
+        assertion = cfg.output < cfg.context;
+        message = "Harness output must fit the context.";
+      }
+      {
+        assertion = lib.unique cfg.tools == cfg.tools && (cfg.tools != [ ]) == (cfg.toolCalls > 0);
+        message = "Harness tool names must be distinct and match the tool-call budget.";
+      }
+      {
+        assertion = cfg.tools == [ ] || (cfg.textApproved && cfg.toolsApproved);
+        message = "Harness tools require the text and tool approvals.";
+      }
+      {
+        assertion =
+          cfg.credentials.proxyTokenFile != cfg.credentials.gatewayTokenFile
+          && lib.all (path: !(lib.hasPrefix "/nix/store/" path)) [
+            cfg.credentials.proxyTokenFile
+            cfg.credentials.gatewayTokenFile
+          ];
+        message = "Harness credentials need distinct paths outside the Nix store.";
+      }
     ];
 
-    systemd.services.harness-node-adapter = {
+    users.users.${name} = {
+      isSystemUser = true;
+      group = name;
+      uid = cfg.uid;
+    };
+    users.groups.${name}.gid = cfg.uid;
+
+    networking.nftables.tables.${table} = {
+      family = "inet";
+      content = ''
+        chain input {
+          type filter hook input priority -10; policy accept;
+          iifname != "lo" tcp dport { ${apiPort}, ${relayPort} } counter drop
+        }
+        chain output {
+          type filter hook output priority -10; policy accept;
+          oifname "lo" ${apiFamily} daddr ${cfg.listen} tcp dport ${apiPort} meta skuid != ${toString cfg.apiClientUid} counter drop
+          oifname "lo" ip daddr 127.0.0.1 tcp dport ${relayPort} meta skuid != ${toString cfg.uid} counter drop
+          meta skuid ${toString cfg.uid} jump adapter
+        }
+        chain adapter {
+          oifname "lo" ${apiFamily} saddr ${cfg.listen} ${apiFamily} daddr ${cfg.listen} tcp sport ${apiPort} ct direction reply ct state established counter accept
+          oifname "lo" ip saddr 127.0.0.1 ip daddr 127.0.0.1 tcp dport ${relayPort} ct direction original ct state { new, established } counter accept
+          counter drop
+        }
+      '';
+    };
+
+    systemd.services.harness-adapter-firewall = {
+      description = "Verify the native Harness nftables guard";
+      bindsTo = [ firewallUnit ];
+      partOf = [ firewallUnit ];
+      after = [ firewallUnit ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = [ verifyFirewall ];
+      };
+    };
+
+    systemd.services.${name} = commonUnit // {
       description = "Isolated AI Harness Hermes Node adapter";
       wantedBy = [ "multi-user.target" ];
-      after = [ "network-online.target" ];
-      wants = [ "network-online.target" ];
-      serviceConfig = {
-        Type = "simple";
-        ExecStart = "${lib.getExe cfg.package} --config ${configuration}";
-        LoadCredential = [
-          "hermes-proxy-token:${cfg.credentials.proxyTokenFile}"
-          "harness-gateway-token:${cfg.credentials.gatewayTokenFile}"
-        ];
-        DynamicUser = true;
+      unitConfig = {
+        StartLimitIntervalSec = "2min";
+        StartLimitBurst = 3;
+      };
+      serviceConfig = hardening // {
+        Type = "exec";
+        ExecStart =
+          "${packageCommand} ${configArg cfg.runtimeDirectory}"
+          + lib.optionalString (cfg.runLock != null) " --run-lock ${cfg.runLock}";
         StateDirectory = cfg.stateDirectory;
         StateDirectoryMode = "0700";
         RuntimeDirectory = cfg.runtimeDirectory;
-        RuntimeDirectoryMode = "0700";
-        UMask = "0077";
         Restart = "on-failure";
-        RestartSec = "5s";
-        TimeoutStopSec = "10s";
+        RestartSec = "10s";
+        TimeoutStopSec = "15s";
         KillMode = "control-group";
-        TasksMax = 128;
-        MemoryMax = "2G";
-        NoNewPrivileges = true;
-        CapabilityBoundingSet = "";
-        AmbientCapabilities = "";
-        ProtectSystem = "strict";
-        ProtectHome = true;
-        PrivateTmp = true;
-        PrivateDevices = true;
-        ProtectKernelTunables = true;
-        ProtectKernelModules = true;
-        ProtectKernelLogs = true;
-        ProtectControlGroups = true;
-        LockPersonality = true;
-        RestrictRealtime = true;
-        RestrictSUIDSGID = true;
-        SystemCallArchitectures = "native";
-        # Bubblewrap needs Netlink while creating the inner loopback interface.
-        RestrictAddressFamilies = [ "AF_UNIX" "AF_INET" "AF_INET6" "AF_NETLINK" ];
-        IPAddressDeny = "any";
-        IPAddressAllow = [ "localhost" cfg.gateway.ip ];
+      };
+    };
+
+    systemd.services.harness-node-adapter-preflight = commonUnit // {
+      description = "Native Harness adapter preflight";
+      serviceConfig = hardening // {
+        Type = "oneshot";
+        # The probe has no access to the persistent dispatch ledger.
+        RuntimeDirectory = "${cfg.runtimeDirectory}-probe";
+        ExecStart =
+          "${packageCommand} ${configArg (cfg.runtimeDirectory + "-probe")} --preflight "
+          + lib.escapeShellArgs (
+            lib.concatMap (endpoint: [
+              "--deny-tcp"
+              endpoint
+            ]) deniedEndpoints
+          );
+        TimeoutStartSec = "60s";
       };
     };
   };

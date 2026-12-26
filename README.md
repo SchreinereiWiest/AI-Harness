@@ -13,7 +13,7 @@ AI Harness verwaltet den Zugang zu lokalen und externen AI-Diensten. Die Webober
 
 Vorausgesetzt sind Docker mit Compose ab 2.24 und die vorhandene lokale Traefik-Instanz. Deren HTTP-Entrypoint heißt `web`. Das bestehende Docker-Netzwerk `traefik-proxy` wird als externes Netzwerk angebunden. `docker network inspect traefik-proxy` prüft, ob dieses Netzwerk bereitsteht.
 
-1. `cp .env.example .env` ausführen und für `POSTGRES_PASSWORD` einen eigenen Hexwert mit `openssl rand -hex 32` erzeugen. Das URL-sichere Hexformat erlaubt Compose, die PostgreSQL-Verbindungs-URL aus demselben Passwort aufzubauen.
+1. `.env.example` als Vorlage für die von Git ignorierte `.env` verwenden. Eine vorhandene `.env` weiterverwenden. Die Datei mit Modus 0600 schützen. Compose verwendet ein URL-sicheres PostgreSQL-Passwort, um daraus die Verbindungs-URL aufzubauen.
 2. Falls nötig, `HARNESS_DEV_HOST` und `HARNESS_TRAEFIK_NETWORK` auf die lokale Umgebung einstellen. Der Host muss auf Traefik auflösen. Voreingestellt ist `ai-harness.localhost`. Bei einem HTTPS-Entrypoint `HARNESS_TRAEFIK_ENTRYPOINT`, `HARNESS_TRAEFIK_TLS=true` und die öffentliche `APP_ORIGIN` mit `https://` gemeinsam setzen. `APP_ORIGIN` enthält Schema, Host und gegebenenfalls Port.
 3. `docker compose up --build` ausführen. Die PostgreSQL-Bereitschaft gibt den einmaligen Migrationsdienst frei. Anschließend startet das Backend. Der Browser öffnet standardmäßig `http://ai-harness.localhost`.
 
@@ -89,9 +89,8 @@ docker login ghcr.io
 
 - `ghcr.io/schreinereiwiest/ai-harness/frontend:latest`
 - `ghcr.io/schreinereiwiest/ai-harness/backend:latest`
-- `ghcr.io/schreinereiwiest/ai-harness/node-adapter:latest`
 
-Mit `./build.sh --build-only` bleiben alle Images lokal. `--node-adapter-only` wählt ausschließlich den Adapter aus. Für NixOS wird das Adapter-Image über seinen Digest referenziert. [OCI-Betrieb und Prüfungen](infrastructure/nixos/README.md#oci-variante)
+Mit `./build.sh --build-only` bleiben die Images lokal. Der native Node-Adapter kommt als Nix-Package aus dieser Flake und wird zusammen mit der NixOS-Systemgeneration ausgerollt. [NixOS-Betrieb und Package-Tests](infrastructure/nixos/README.md)
 
 ## Kubernetes
 
@@ -137,7 +136,7 @@ Beispiel für einen internen HTTPS-Proxy. Der Exporter akzeptiert in der Eingabe
 COMPUTE_TARGETS='[{"service":"ollama","url":"https://compute.example.test/ollama","addresses":["192.0.2.10"],"tokenEnv":"COMPUTE_SECRET_OLLAMA"},{"service":"telemetry","url":"https://compute.example.test/gpu","addresses":["192.0.2.10"],"tokenEnv":"COMPUTE_SECRET_GPU"}]'
 ```
 
-`tokenEnv` ist optional und verweist bei HTTPS auf eine serverseitige Variable für einen Bearer-Token. In Compose können die Werte in der ignorierten Datei `.env.compute-secrets` stehen. Kubernetes verwendet dafür das im Backend referenzierte Secret. Pro Ziel die nötige Variable mit Präfix `COMPUTE_SECRET_` hinterlegen. Der Backend-Prozess braucht für eine interne CA gegebenenfalls eine schreibgeschützt eingehängte PEM-Datei und `NODE_EXTRA_CA_CERTS` mit deren Containerpfad. TLS-Prüfung bleibt aktiv. Nach Änderungen an Allowlist, Zugangsdaten oder CA den Backend-Container neu erstellen.
+`tokenEnv` ist optional und verweist bei HTTPS auf eine serverseitige Variable für einen Bearer-Token. In Compose können die Werte in `~/.config/ai-harness/compute-secrets.env` stehen. `COMPUTE_SECRETS_FILE` kann auf eine andere geschützte Datei außerhalb des Checkouts zeigen. Kubernetes verwendet dafür das im Backend referenzierte Secret. Pro Ziel die nötige Variable mit Präfix `COMPUTE_SECRET_` hinterlegen. Der Backend-Prozess braucht für eine interne CA gegebenenfalls eine schreibgeschützt eingehängte PEM-Datei und `NODE_EXTRA_CA_CERTS` mit deren Containerpfad. TLS-Prüfung bleibt aktiv. Nach Änderungen an Allowlist, Zugangsdaten oder CA den Backend-Container neu erstellen.
 
 ### NixOS-Node und Backend-Egress
 
@@ -194,13 +193,13 @@ Manuelles Routing bleibt bei der ausgewählten Node. Automatisches Routing berü
 
 ### Inferenz-Proxy und Betrieb
 
-M1 behält seine eigenen Ziele. Inferenz erhält in der privaten `.env` oder ConfigMap eine separate HTTPS-Freigabe vom Typ `inference` mit einem Bearer-Token aus einer serverseitigen Variable. Das Beispiel ergänzt einen Eintrag in `COMPUTE_TARGETS`.
+M1 behält seine eigenen Ziele. Inferenz erhält in der lokalen `.env` oder der privaten ConfigMap eine separate HTTPS-Freigabe vom Typ `inference` mit einem Bearer-Token aus einer serverseitigen Variable. Das Beispiel ergänzt einen Eintrag in `COMPUTE_TARGETS`.
 
 ```json
 {"service":"inference","url":"https://compute.example.test:8443","addresses":["192.0.2.10"],"tokenEnv":"COMPUTE_SECRET_INFERENCE"}
 ```
 
-Das Secret ist für API und Worker verfügbar. Für Compose eignet sich die ignorierte `.env.compute-secrets`. Eine interne CA wird als schreibgeschützte PEM-Datei an beide Rollen gemountet. `NODE_EXTRA_CA_CERTS` verweist auf den Containerpfad. Die Ziel-IP bleibt fest an den Allowlist-Eintrag gebunden und der TLS-Hostname muss zum Zertifikat passen.
+Das Secret ist für API und Worker verfügbar. Für Compose eignet sich `~/.config/ai-harness/compute-secrets.env`. Eine interne CA wird als schreibgeschützte PEM-Datei an beide Rollen gemountet. `NODE_EXTRA_CA_CERTS` verweist auf den Containerpfad. Die Ziel-IP bleibt fest an den Allowlist-Eintrag gebunden und der TLS-Hostname muss zum Zertifikat passen.
 
 Ollama kann auf der Node auf Loopback lauschen. Ein separater, intern erreichbarer Caddy-Listener mit Betreiberzertifikat schützt die aktiven Pfade. `HARNESS_INFERENCE_TOKEN` steht als eigener zufälliger Hex-Token im privaten Caddy-Dienst-Environment. Der Betreiber beschränkt die Firewall auf den bekannten Harness-Egress. Das Beispiel verwendet Platzhalter.
 

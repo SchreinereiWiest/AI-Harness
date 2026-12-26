@@ -73,11 +73,25 @@ def register_tools(allowed, timeout):
 
 async def main():
     settings = json.loads(sys.stdin.buffer.readline(4096))
-    # No process starts until this namespace is proven distinct from the host.
-    net = os.stat("/proc/self/ns/net").st_ino
-    if net == settings["parent_net"] or set(name for _, name in socket.if_nameindex()) != {"lo"}:
+    for name in ("user", "pid", "mnt", "net"):
+        if os.stat(f"/proc/self/ns/{name}").st_ino == settings["parent_namespaces"][name]:
+            raise RuntimeError("shared namespace")
+    mounts = Path("/proc/self/mountinfo").read_text().splitlines()
+    if (os.readlink("/proc/self") != str(os.getpid()) or
+            not any(line.split()[4] == "/proc" and line.split(" - ", 1)[1].startswith("proc ")
+                    for line in mounts)):
+        raise RuntimeError("isolated procfs unavailable")
+    if set(name for _, name in socket.if_nameindex()) != {"lo"}:
         raise RuntimeError("isolated network unavailable")
-    if os.listdir("/run/harness") != ["gateway.sock"]:
+    for address in ("192.0.2.1", "2001:db8::1"):
+        try:
+            with socket.create_connection((address, 443), timeout=.2):
+                raise RuntimeError("unexpected network access")
+        except OSError:
+            pass
+    if (os.listdir("/run/harness") != ["gateway.sock"] or
+            any(Path(path).exists() for path in ("/run/credentials", "/run/docker.sock", "/run/dbus",
+                                                "/var/lib", "/home", "/dev/nvidia0"))):
         raise RuntimeError("invalid run namespace")
     home = Path(os.environ["HERMES_HOME"])
     home.mkdir(mode=0o700, parents=True, exist_ok=True)

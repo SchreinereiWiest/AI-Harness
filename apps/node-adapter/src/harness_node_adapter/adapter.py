@@ -1,5 +1,5 @@
 from collections import OrderedDict, deque
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field
 import asyncio
 import fcntl
@@ -14,6 +14,7 @@ from .run_context import Binding
 from .security import (HEX, MAX_INPUT, TERMINAL, Refusal, bearer, canonical, fingerprint, run_key,
                        single, strict_json, valid_id)
 
+STATE_SCHEMA = 1
 REPLAY_SECONDS = 86400
 MODEL_ID = "hermes-agent"
 
@@ -25,9 +26,14 @@ class Ledger:
         self.lock = (path / "adapter.lock").open("a")
         fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         self.db = sqlite3.connect(path / "dispatch.sqlite")
+        version = self.db.execute("PRAGMA user_version").fetchone()[0]
+        if version not in (0, STATE_SCHEMA):
+            self.close()
+            raise ValueError("incompatible dispatch ledger")
         with self.db:
             self.db.execute("""CREATE TABLE IF NOT EXISTS dispatch
               (id TEXT PRIMARY KEY, digest TEXT NOT NULL, proof TEXT NOT NULL, runtime TEXT UNIQUE, expires REAL NOT NULL)""")
+            self.db.execute(f"PRAGMA user_version = {STATE_SCHEMA}")
 
     def get(self, key):
         return self.db.execute("SELECT digest, proof, runtime FROM dispatch WHERE id = ?", (key,)).fetchone()
@@ -105,13 +111,14 @@ def safe_status(identifier, result):
 
 
 class RunAdapter:
-    def __init__(self, settings, runtime, gateway, token, ledger, verified=False):
+    def __init__(self, settings, runtime, gateway, token, ledger, verified=False, run_lock=None):
         self.settings = settings
         self.runtime = runtime
         self.gateway = gateway
         self.token = token
         self.ledger = ledger
         self.verified = verified
+        self.run_lock = run_lock
         self.cache = OrderedDict()
         self.slot = asyncio.Lock()
         self.active = None
@@ -197,34 +204,43 @@ class RunAdapter:
                 raise Refusal(503, "sandbox_unavailable")
             if self.active is not None:
                 raise Refusal(429, "runtime_busy")
-            self.ledger.begin(key, digest, proof)
-            binding = Binding(key, proof, time.monotonic() + self.settings.timeout,
-                              self.settings.model_calls, self.settings.tool_calls)
-            child = None
-            try:
-                child = await self.runtime.start(self.gateway.app(binding))
-                code, result, _ = await child.json("POST", "/v1/runs", payload=data, key=key)
-                if code == 429:
-                    self.ledger.refused(key)
-                    raise Refusal(429, "runtime_busy")
-                if code == 409:
-                    raise Refusal(409, "dispatch_conflict")
-                if code != 202 or not isinstance(result, dict) or not valid_id(result.get("run_id")):
-                    raise Refusal(502, "dispatch_unknown")
-                identifier = result["run_id"]
-                self.ledger.accepted(key, identifier)
-            except BaseException:
-                binding.revoke()
-                if child is not None:
-                    await child.close()
-                raise
-            observation = Observation(identifier, {"run_id": identifier, "status": "queued"})
-            self.cache[identifier] = observation
-            if len(self.cache) > 32:
-                self.cache.popitem(last=False)
-            self.active = (observation, binding, child)
-            self.observer = asyncio.create_task(self.observe(observation, binding, child))
-            return web.json_response({"run_id": identifier, "status": observation.status["status"], "replayed": False}, status=202)
+            with ExitStack() as guard:
+                if self.run_lock is not None:
+                    lock = guard.enter_context(self.run_lock.open("rb"))
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        raise Refusal(503, "adapter_maintenance") from None
+                self.ledger.begin(key, digest, proof)
+                binding = Binding(key, proof, time.monotonic() + self.settings.timeout,
+                                  self.settings.model_calls, self.settings.tool_calls)
+                child = None
+                try:
+                    child = await self.runtime.start(self.gateway.app(binding))
+                    code, result, _ = await child.json("POST", "/v1/runs", payload=data, key=key)
+                    if code == 429:
+                        self.ledger.refused(key)
+                        raise Refusal(429, "runtime_busy")
+                    if code == 409:
+                        raise Refusal(409, "dispatch_conflict")
+                    if code != 202 or not isinstance(result, dict) or not valid_id(result.get("run_id")):
+                        raise Refusal(502, "dispatch_unknown")
+                    identifier = result["run_id"]
+                    self.ledger.accepted(key, identifier)
+                except BaseException:
+                    binding.revoke()
+                    if child is not None:
+                        await child.close()
+                    raise
+                observation = Observation(identifier, {"run_id": identifier, "status": "queued"})
+                self.cache[identifier] = observation
+                if len(self.cache) > 32:
+                    self.cache.popitem(last=False)
+                self.active = (observation, binding, child)
+                lease = guard.pop_all()
+                self.observer = asyncio.create_task(self.observe(observation, binding, child))
+                self.observer.add_done_callback(lambda _task: lease.close())
+                return web.json_response({"run_id": identifier, "status": observation.status["status"], "replayed": False}, status=202)
 
     async def observe(self, run, binding, child):
         stream = asyncio.create_task(self.observe_stream(run, child))

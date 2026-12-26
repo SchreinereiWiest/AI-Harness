@@ -11,6 +11,8 @@ from aiohttp import ClientSession, ClientTimeout, UnixConnector, web
 
 from .security import Refusal, read_bounded, strict_json
 
+RUN_NAMESPACES = ("user", "pid", "mnt", "net")
+
 STORE = re.compile(r"/nix/store/[a-z0-9]{32}-[A-Za-z0-9._+?=-]+")
 
 
@@ -37,19 +39,25 @@ class NativeRuntime:
             return response.status, strict_json(data) if data else None, response.headers
 
     async def close(self):
-        if self.process.returncode is None:
-            with suppress(ProcessLookupError):
-                self.process.terminate()
-            try:
-                await asyncio.wait_for(self.process.wait(), 2)
-            except TimeoutError:
+        try:
+            if self.process.returncode is None:
                 with suppress(ProcessLookupError):
-                    self.process.kill()
-                await self.process.wait()
-        await self.session.close()
-        await self.runner.cleanup()
-        self.directory.cleanup()
-        self.token = ""
+                    self.process.terminate()
+                try:
+                    await asyncio.wait_for(self.process.wait(), 2)
+                except (TimeoutError, asyncio.CancelledError) as error:
+                    with suppress(ProcessLookupError):
+                        self.process.kill()
+                    await self.process.wait()
+                    if isinstance(error, asyncio.CancelledError):
+                        raise
+        finally:
+            try:
+                await self.session.close()
+                await self.runner.cleanup()
+            finally:
+                self.directory.cleanup()
+                self.token = ""
 
 
 class SandboxedRuntime:
@@ -102,7 +110,8 @@ class SandboxedRuntime:
                                             "tools": self.settings.tools, "timeout": self.settings.timeout,
                                             "context": self.settings.context, "output": self.settings.output,
                                             "model_calls": self.settings.model_calls,
-                                            "parent_net": os.stat("/proc/self/ns/net").st_ino}).encode() + b"\n")
+                                            "parent_namespaces": {name: os.stat(f"/proc/self/ns/{name}").st_ino
+                                                                  for name in RUN_NAMESPACES}}).encode() + b"\n")
             await process.stdin.drain()
             process.stdin.close()
             async with asyncio.timeout(25):

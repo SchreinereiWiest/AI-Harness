@@ -21,7 +21,6 @@ TERMINAL = frozenset({"completed", "failed", "cancelled", "interrupted", "unknow
 ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 ALIAS = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 HEX = re.compile(r"[a-f0-9]{64}")
-CONTAINER_NETWORKS = tuple(map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
 
 
 class Refusal(Exception):
@@ -129,7 +128,7 @@ class Settings:
     tools_approved: bool
 
     @classmethod
-    def load(cls, path, *, container=False):
+    def load(cls, path):
         data = strict_json(path.read_bytes())
         expected = set(cls.__dataclass_fields__)
         if not isinstance(data, dict) or set(data) != expected:
@@ -139,8 +138,8 @@ class Settings:
                 parsed.path or parsed.query or parsed.fragment or not parsed.port):
             raise ValueError("gateway must be an HTTPS origin with an explicit port")
         ip = ipaddress.IPv4Address(data["gateway_ip"])
-        if ip.is_loopback or ip.is_unspecified or ip.is_link_local or ip.is_multicast or ip.is_reserved:
-            raise ValueError("invalid gateway address")
+        if ip != ipaddress.IPv4Address("127.0.0.1"):
+            raise ValueError("gateway must use IPv4 loopback")
         try:
             numeric = ipaddress.ip_address(parsed.hostname)
         except ValueError:
@@ -149,12 +148,7 @@ class Settings:
             raise ValueError("gateway IP does not match the origin")
         tools = tuple(data["tools"])
         listen = data["listen"]
-        if container:
-            address = ipaddress.IPv4Address(listen)
-            allowed_listener = address != ip and any(address in network for network in CONTAINER_NETWORKS)
-        else:
-            allowed_listener = listen in ("127.0.0.1", "::1")
-        if (not ALIAS.fullmatch(data["alias"]) or not allowed_listener or
+        if (not ALIAS.fullmatch(data["alias"]) or listen not in ("127.0.0.1", "::1") or
                 not set(tools) <= TOOLS or len(tools) != len(set(tools)) or
                 type(data["text_approved"]) is not bool or type(data["tools_approved"]) is not bool or
                 (tools and not (data["text_approved"] and data["tools_approved"]))):
