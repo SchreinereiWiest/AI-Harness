@@ -9,6 +9,8 @@ AI Harness verwaltet den Zugang zu lokalen und externen AI-Diensten. Die Webober
 | `packages/shared` | DTOs und API-Verträge für Frontend und Backend |
 | `infrastructure/kubernetes` | Vorlagen für Deployment mit Init-Container, Service, Ingress und optionalen Migrationsjob |
 
+Das [Deployment-Handbuch](docs/README.md) beschreibt die Installation von Harness auf Kubernetes und der nativen NixOS AI-Node mit deploy-rs.
+
 ## Lokal mit Docker Compose starten
 
 Vorausgesetzt sind Docker mit Compose ab 2.24 und die vorhandene lokale Traefik-Instanz. Deren HTTP-Entrypoint heißt `web`. Das bestehende Docker-Netzwerk `traefik-proxy` wird als externes Netzwerk angebunden. `docker network inspect traefik-proxy` prüft, ob dieses Netzwerk bereitsteht.
@@ -78,7 +80,7 @@ Auf Systemen ohne passende native Prisma-Engine, etwa NixOS, stellt der Debian-b
 
 ## Images auf GitHub veröffentlichen
 
-`./build.sh` baut die Produktionstargets von Frontend, Backend und Hermes Node-Adapter mit Docker Buildx. Nach allen erfolgreichen Builds veröffentlicht das Skript die lokal geladenen Images in der GitHub Container Registry. Der Node-Adapter wird für `linux/amd64` gebaut und ist für die NixOS-Compute-Node vorgesehen.
+`./build.sh` baut die Produktionstargets von Frontend und Backend mit Docker Buildx. Nach beiden erfolgreichen Builds veröffentlicht das Skript die lokal geladenen Images in der GitHub Container Registry.
 
 Melde dich für die Veröffentlichung mit einem GitHub-Konto an, das Pakete in der Organisation veröffentlichen darf. Für die Anmeldung über Docker benötigt dein klassischer persönlicher Zugriffstoken den Scope `write:packages`. Gib den Token bei der Passwortabfrage ein. [GitHub Container Registry](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
 
