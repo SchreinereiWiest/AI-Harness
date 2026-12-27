@@ -1,164 +1,390 @@
-import { useCallback, useRef, useState } from 'react'
+import { Activity, ArrowDown, ArrowLeft, ArrowUpRight, Bot, ChevronRight, CircleCheck, Clock3, Filter, Flag, Layers3,
+  Search, ShieldCheck, X, Zap } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import type { JobView } from '@ai-harness/shared'
+import type { JobView, Page, TaskCounts, TaskDetail, TaskScope, TaskStage, TaskSummary } from '@ai-harness/shared'
 import { api } from '../api'
+import { useAuth } from '../auth/context'
 import { formattedTime } from '../components/computeFormatting'
-import { EmptyState, ErrorState, LoadingState } from '../components/States'
 import { JobDetails } from '../components/JobDetails'
-import { jobLabels, reasonText, seconds } from '../components/inferenceLabels'
+import { seconds } from '../components/inferenceLabels'
+import { Markdown } from '../components/Markdown'
+import { EmptyState, ErrorState, LoadingState } from '../components/States'
+import { stageLabels, stageOf, statusLabel, taskReason } from '../components/taskStatus'
 import { usePolling } from '../hooks/usePolling'
-import { activeJob } from '../hooks/useJobStream'
 
-import { AgentRunDetails } from '../components/AgentRuns'
-import { agentLabels } from '../components/agentLabels'
+const bucketIcons = { waiting: Clock3, active: Activity, approval: ShieldCheck, done: CircleCheck, failed: Flag, stopped: X }
+const featured: TaskStage[] = ['waiting', 'active', 'approval', 'done']
+const filterKeys = ['stage', 'source', 'type', 'q', 'node', 'model', 'session', 'since', 'priority', 'sort', 'cursor']
+const sourceNames = { assistant: 'Assistant', inference: 'Inferenz', agent: 'Agent' }
+const validRef = /^(job|run):[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
+const pinLimit = 5
 
-export function Tasks() {
-  const { data: runs, error: runError } = usePolling(api.agentRuns, 3500)
-  const [query, setQuery] = useSearchParams()
-  const expanded = query.get('job')
-  const selectedRun = query.get('run')
-  const type = query.get('type') ?? ''
-  const [agent, setAgent] = useState('')
-  function select(kind: 'job' | 'run', id?: string) {
-    const next = new URLSearchParams(query)
-    next.delete('job')
-    next.delete('run')
-    if (id) next.set(kind, id)
-    setQuery(next)
-  }
-  const setExpanded = (id?: string) => select('job', id)
-  const { data: jobs, error, refresh } = usePolling(api.inferenceJobs, 2500)
-  const { data: overview } = usePolling(api.inferenceOverview, 7000)
-  const [status, setStatus] = useState('')
-  const [node, setNode] = useState('')
-  const [model, setModel] = useState('')
-  const [busy, setBusy] = useState<string>()
-  const [actionError, setActionError] = useState<{ error: unknown }>()
-  const [notice, setNotice] = useState<string>()
-  const keys = useRef(new Map<string, string>())
-
-  async function act(job: JobView, action: 'cancel' | 'retry' | 'delete') {
-    setBusy(job.id)
-    setActionError(undefined)
-    setNotice(undefined)
-    try {
-      if (action === 'cancel') await api.cancelJob(job.id)
-      if (action === 'delete') {
-        await api.eraseJob(job.id)
-        setNotice('Eingaben und Ausgabe gelöscht.')
-      }
-      if (action === 'retry') {
-        const key = keys.current.get(job.id) ?? crypto.randomUUID()
-        keys.current.set(job.id, key)
-        const replacement = await api.retryJob(job.id, key)
-        keys.current.delete(job.id)
-        setExpanded(replacement.id)
-        setNotice('Neuer Auftrag eingereiht.')
-      }
-      refresh()
-    } catch (error) {
-      setActionError({ error })
-    } finally {
-      setBusy(undefined)
-    }
-  }
-
-  const search = model.trim().toLocaleLowerCase('de-DE')
-  const linked = new Set(runs?.flatMap((run) => run.steps.map((step) => step.jobId)))
-  const rows = jobs?.filter((job) => (type === 'inference' || !linked.has(job.id)) && (!status || job.status === status) &&
-    (!node || job.assignedNodeId === node || job.model.nodeId === node) &&
-    (!search || job.model.name.toLocaleLowerCase('de-DE').includes(search)))
-
-  return <>
-    <div className="page-heading heading-with-action">
-      <h1>Aufgaben</h1>
-      <Link to="/assistant" className="text-link">Assistant öffnen</Link>
-    </div>
-    {(error || actionError) && <ErrorState error={actionError?.error ?? error?.cause} retry={error ? refresh : undefined} />}
-    {notice && <p role="status">{notice}</p>}
-    <div className="panel filter-bar">
-      <label>Aufgabentyp<select value={type} onChange={(event) => {
-        const next = new URLSearchParams(query)
-        if (event.currentTarget.value) next.set('type', event.currentTarget.value)
-        else next.delete('type')
-        next.delete('session')
-        setQuery(next)
-      }}>
-        <option value="">Alle Typen</option><option value="inference">Inferenz</option><option value="agents">Agent</option>
-      </select></label>
-      <label>Agent<select value={agent} onChange={(event) => setAgent(event.currentTarget.value)}>
-        <option value="">Alle Agents</option>
-        {[...new Map(runs?.map((row) => [row.agentId, row.agentName]))].map(([id, name]) =>
-          <option key={id} value={id}>{name}</option>)}
-      </select></label>
-      <label>Status<select value={status} onChange={(event) => setStatus(event.currentTarget.value)}>
-        <option value="">Alle Status</option>
-        {Object.entries({ ...agentLabels, ...jobLabels }).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-      </select></label>
-      <label>Compute-Node<select value={node} onChange={(event) => setNode(event.currentTarget.value)}>
-        <option value="">Alle Nodes</option>
-        {overview?.nodes.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
-      </select></label>
-      <label>Modell<input type="search" value={model} onChange={(event) => setModel(event.currentTarget.value)} /></label>
-    </div>
-    {runError && <ErrorState error={runError.cause} />}
-    {selectedRun && <AgentRunDetails key={selectedRun} id={selectedRun} onRetry={(id) => select('run', id)} />}
-    {expanded && (!rows?.some((job) => job.id === expanded) || type === 'agents') &&
-      <LinkedJob key={expanded} id={expanded} />}
-    <div className="node-list">
-      {type !== 'inference' && runs?.filter((run) => (!status || run.status === status) &&
-        (!agent || run.agentId === agent) && (!query.get('session') || run.sessionId === query.get('session'))).map((run) =>
-        <section key={run.id} className="panel node-panel">
-          <div className="section-title"><h2>{run.agentName}</h2><span className="status status-unknown">{agentLabels[run.status]}</span></div>
-          <p>Agent · {formattedTime(run.createdAt)}</p>
-          <button type="button" className="button secondary" onClick={() => select('run', selectedRun === run.id ? undefined : run.id)}
-            aria-expanded={selectedRun === run.id}>Details</button>
-        </section>)}
-    </div>
-    {!jobs && !error && <LoadingState />}
-    {rows?.length === 0 && !runs?.length && <EmptyState title="Keine passenden Aufträge">Neue Inferenzaufträge werden im Assistant gestartet.</EmptyState>}
-    <div className="node-list">
-      {type !== 'agents' && rows?.map((job) => <section key={job.id} className="panel node-panel">
-        <div className="section-title">
-          <h2>{job.model.name}</h2>
-          <span className="status status-unknown">{jobLabels[job.status]}</span>
-        </div>
-        <p>{job.kind === 'CHAT' ? 'Chat' : 'Embedding'} · {job.priority === 'INTERACTIVE' ? 'Interaktiv' : 'Normal'} · {job.assignedNodeName ?? 'Node ausstehend'}</p>
-        <p>{formattedTime(job.createdAt)} · Wartedauer {seconds(job.usage.queueMs)} · Laufzeit {seconds(job.usage.runtimeMs)}</p>
-        {job.reason && <p>{reasonText(job.reason)}</p>}
-        <div className="action-row">
-          <button type="button" className="button secondary" onClick={() => setExpanded(expanded === job.id ? undefined : job.id)}
-            aria-expanded={expanded === job.id}>Details</button>
-          {job.own && <Link className="text-link" to={`/assistant?job=${job.id}`}>Ausgabe öffnen</Link>}
-          {job.agentRunId && <Link className="text-link" to={'/aufgaben?run=' + job.agentRunId}>Agent-Auftrag öffnen</Link>}
-          {activeJob(job.status) && job.status !== 'CANCEL_REQUESTED' &&
-            <button type="button" className="button secondary" disabled={Boolean(busy)} onClick={() => void act(job, 'cancel')}>Abbrechen</button>}
-          {job.canRetry && <>
-            <button type="button" className="button secondary" disabled={Boolean(busy)} onClick={() => void act(job, 'retry')}>Erneut einreihen</button>
-            <button type="button" className="button secondary" disabled={Boolean(busy)} onClick={() => {
-              if (window.confirm('Eingaben und Ausgabe dieses Auftrags löschen?')) void act(job, 'delete')
-            }}>Inhalt löschen</button>
-          </>}
-        </div>
-        {expanded === job.id && <div className="response-panel">
-          <JobDetails job={job} />
-          <ol className="job-events">
-            {job.events.map((event, index) => <li key={index}>{formattedTime(event.at)} · {jobLabels[event.status]}
-              {event.reason ? ` · ${reasonText(event.reason)}` : ''}</li>)}
-          </ol>
-        </div>}
-      </section>)}
-    </div>
-  </>
+function pinned(query: URLSearchParams) {
+  const refs = ['job', 'run'].flatMap((key) => query.getAll(key).map((id) => `${key}:${id}`))
+  return [...new Set([...query.getAll('pin'), ...refs].filter((ref) => validRef.test(ref)))].slice(0, pinLimit)
 }
 
-function LinkedJob({ id }: { id: string }) {
-  const load = useCallback((signal: AbortSignal) => api.job(id, signal), [id])
-  const { data, error } = usePolling(load, 2500)
-  if (error) return <ErrorState error={error.cause} />
-  if (!data) return <LoadingState />
-  return <section className="panel node-panel">
-    <h2>{data.model.name}</h2><JobDetails job={data} />
-    {data.agentRunId && <Link className="text-link" to={'/aufgaben?run=' + data.agentRunId}>Agent-Auftrag öffnen</Link>}
+function useTaskFeed(urlQuery: string) {
+  const [page, setPage] = useState<Page<TaskSummary>>()
+  const [error, setError] = useState<{ cause: unknown }>()
+  const [attempt, setAttempt] = useState(0)
+
+  useEffect(() => {
+    const close = new AbortController()
+    let source: EventSource | undefined
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let reading = false
+    let revision = 0
+
+    async function read() {
+      if (reading || close.signal.aborted || document.hidden) return
+      reading = true
+      const before = revision
+      try {
+        const result = await api.tasks(urlQuery, close.signal)
+        if (close.signal.aborted || before !== revision) return
+        setPage(result)
+        setError(undefined)
+      } catch (cause) {
+        if (!close.signal.aborted && before === revision) setError({ cause })
+      } finally { reading = false }
+    }
+
+    function update() {
+      clearTimeout(timer)
+      source?.close()
+      if (document.hidden) return
+      void read()
+      function pollWhenDisconnected() {
+        if (close.signal.aborted || document.hidden) return
+        if (!source || source.readyState !== EventSource.OPEN) void read()
+        timer = setTimeout(pollWhenDisconnected, 6500)
+      }
+      if ('EventSource' in window) {
+        source = new EventSource(api.taskEvents(urlQuery))
+        source.addEventListener('snapshot', (event: MessageEvent<string>) => {
+          try {
+            const snapshot = JSON.parse(event.data) as Page<TaskSummary>
+            revision++
+            setPage(snapshot)
+            setError(undefined)
+          } catch { source?.close(); void read() }
+        })
+        source.onerror = () => { void read() }
+      }
+      timer = setTimeout(pollWhenDisconnected, 6500)
+    }
+
+    update()
+    document.addEventListener('visibilitychange', update)
+    return () => { close.abort(); source?.close(); clearTimeout(timer); document.removeEventListener('visibilitychange', update) }
+  }, [urlQuery, attempt])
+  return { page, error, refresh: () => setAttempt((value) => value + 1) }
+}
+
+function countsLabel(count: number | undefined) {
+  return count === undefined ? '–' : count.toLocaleString('de-DE')
+}
+
+function TaskMetrics({ counts, selected, filter }: { counts?: TaskCounts; selected: string; filter: (stage: string) => void }) {
+  return <div className="task-metrics" aria-label="Aufgabenstatus">{featured.map((stage) => {
+    const Icon = bucketIcons[stage]
+    return <div key={stage}><button type="button" className={`metric-button task-${stage}`} aria-pressed={selected === stage}
+      onClick={() => filter(selected === stage ? '' : stage)}>
+      <span className="metric-title"><span className="metric-icon"><Icon size={18} aria-hidden /></span>{stageLabels[stage]}</span>
+      <strong className="metric-total">{countsLabel(counts?.[stage])}</strong>
+    </button></div>
+  })}</div>
+}
+
+function elapsed(item: Pick<TaskSummary, 'createdAt' | 'startedAt' | 'finishedAt'>, now: number) {
+  const start = Date.parse(item.startedAt ?? item.createdAt)
+  const duration = (item.finishedAt ? Date.parse(item.finishedAt) : now) - start
+  return seconds(duration >= 0 ? duration : null)
+}
+
+function TaskList({ urlQuery, allPins, open, onNext, onPrevious, now }: { urlQuery: string; allPins: string[];
+  open: (ref: string) => void; onNext: (cursor: string) => void; onPrevious?: () => void; now: number }) {
+  const { page, error, refresh } = useTaskFeed(urlQuery)
+  return <section className="task-list-area" aria-label="Auftragsliste">
+    {error && <ErrorState error={error.cause} retry={refresh} />}
+    {!page && !error && <LoadingState />}
+    {page?.items.length === 0 && <EmptyState title="Keine passenden Aufgaben">Ändere die Filter oder starte eine Anfrage im Assistant.</EmptyState>}
+    {page?.items.length ? <div className="task-rows">{page.items.map((row) => {
+      const ref = `${row.type}:${row.id}`
+      const Icon = row.type === 'run' ? Bot : row.kind === 'EMBED' ? Layers3 : Zap
+      return <button type="button" className="task-row" key={ref} aria-pressed={allPins.includes(ref)} onClick={() => open(ref)}>
+        <span className={`task-row-icon task-${row.stage}`}><Icon size={21} aria-hidden /></span>
+        <span className="task-row-copy"><strong>{row.title}</strong><small>{sourceNames[row.source]}
+          {row.model && ` · ${row.model}`}{row.node && ` · ${row.node}`}</small>
+          {row.reason && !['done', 'stopped'].includes(row.stage) && <small className="task-row-reason">{taskReason(row.reason)}</small>}
+        </span>
+        <span className="task-row-meta"><span className={`task-status task-${row.stage}`}><span className="task-dot" />{statusLabel(row.status, row.type)}</span>
+          <small>{row.startedAt ? 'Laufzeit' : 'Wartezeit'} {elapsed(row, now)}</small></span>
+        <ChevronRight className="task-row-chevron" size={17} aria-hidden />
+      </button>
+    })}</div> : null}
+    {(onPrevious || page?.nextCursor) && <div className="task-pagination">
+      {onPrevious && <button className="button secondary" type="button" onClick={onPrevious}>Vorherige Seite</button>}
+      {page?.nextCursor && <button className="button secondary" type="button" onClick={() => onNext(page.nextCursor!)}>Nächste Seite</button>}
+    </div>}
   </section>
+}
+
+function safeCanCancel(status: JobView['status'] | Extract<TaskDetail, { type: 'run' }>['run']['status']) {
+  return ['active', 'waiting', 'approval'].includes(stageOf(status)) && status !== 'CANCEL_REQUESTED'
+}
+
+export function TaskInspector({ detail, open, scope, close, refresh, now }: { detail: TaskDetail; open: (ref: string) => void;
+  scope: TaskScope; close: () => void; refresh: () => void; now: number }) {
+  const view = detail.type === 'job' ? detail.job : detail.run
+  const own = view.own && scope === 'own'
+  const kind = detail.type
+  const id = view.id
+  const finished = ['done', 'failed', 'stopped'].includes(stageOf(view.status))
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<unknown>()
+  const actionBusy = useRef(false)
+  const retryKey = useRef<string | undefined>(undefined)
+  const title = detail.type === 'job' ? detail.job.kind === 'EMBED' ? 'Embedding' : 'Inferenz' : detail.run.agentName
+  const base = scope === 'global' ? '/admin/aufgaben' : '/aufgaben'
+  const source = view.retryOfId ? `${base}?${kind}=${view.retryOfId}` : null
+
+  async function act(work: () => Promise<unknown>) {
+    if (actionBusy.current) return
+    actionBusy.current = true
+    setBusy(true)
+    setError(undefined)
+    try { await work(); refresh() } catch (cause) { setError(cause) } finally { actionBusy.current = false; setBusy(false) }
+  }
+
+  async function retry() {
+    retryKey.current ??= crypto.randomUUID()
+    const row = kind === 'job' ? await api.retryJob(id, retryKey.current) : await api.retryAgent(id, retryKey.current)
+    retryKey.current = undefined
+    open(`${kind}:${row.id}`)
+  }
+
+  return <article className="inspector-card">
+    <header className="inspector-card-header"><div><h2>{title}</h2><span className={`task-status task-${stageOf(view.status)}`}>
+      <span className="task-dot" />{statusLabel(view.status, kind)}</span></div>
+      <button type="button" className="button icon-button" aria-label={`${title} schließen`} onClick={close}><X size={18} aria-hidden /></button>
+    </header>
+    {error !== undefined && <ErrorState error={error} />}
+    {view.reason && <p className="inspector-reason">{taskReason(view.reason)}</p>}
+    <dl className="inspector-facts">
+      <div><dt>Erstellt</dt><dd>{formattedTime(view.createdAt)}</dd></div>
+      <div><dt>{view.startedAt ? 'Laufzeit' : 'Wartezeit'}</dt><dd>{elapsed(view, now)}</dd></div>
+      {view.startedAt && <div><dt>Wartezeit</dt><dd>{elapsed({ createdAt: view.createdAt, startedAt: null, finishedAt: view.startedAt }, now)}</dd></div>}
+      {view.finishedAt && <div><dt>Beendet</dt><dd>{formattedTime(view.finishedAt)}</dd></div>}
+    </dl>
+    <div className="inspector-links">
+      {own && detail.conversationId && <Link className="text-link" to={`/assistant?chat=${detail.conversationId}`}>Chat öffnen <ArrowUpRight size={14} aria-hidden /></Link>}
+      {own && kind === 'job' && !detail.conversationId && <Link className="text-link" to={`/assistant?job=${id}`}>Ausgabe öffnen</Link>}
+      {source && <Link className="text-link" to={source} onClick={(event) => { event.preventDefault(); open(`${kind}:${view.retryOfId}`) }}>Ursprung öffnen</Link>}
+    </div>
+    {detail.type === 'job' ? <>
+      {detail.job.agentRunId && <button type="button" className="button secondary" onClick={() => open(`run:${detail.job.agentRunId}`)}>
+        Übergeordneten Agent öffnen</button>}
+      <details className="inspector-section"><summary>Laufzeit und Modell</summary><JobDetails job={detail.job} technical={scope === 'global'} /></details>
+      <ol className="task-timeline">{detail.job.events.map((event, index) => <li key={`${event.at}-${index}`}>
+        <span>{statusLabel(event.status, 'job')}{event.reason && <small>{taskReason(event.reason)}</small>}</span><time dateTime={event.at}>{formattedTime(event.at)}</time>
+      </li>)}</ol>
+    </> : <>
+      {own && detail.run.text && <details className="inspector-section"><summary>Antwort anzeigen</summary><Markdown text={detail.run.text} /></details>}
+      {detail.run.runtime && <dl className="inspector-facts">
+        {scope === 'global' && <><div><dt>Runtime</dt><dd>{detail.run.runtime.provider ?? 'N/A'}</dd></div>
+          <div><dt>Modell</dt><dd>{detail.run.runtime.model ?? 'N/A'}</dd></div></>}
+        <div><dt>Eingabe-Tokens</dt><dd>{detail.run.runtime.inputTokens ?? 'N/A'}</dd></div>
+        <div><dt>Ausgabe-Tokens</dt><dd>{detail.run.runtime.outputTokens ?? 'N/A'}</dd></div>
+      </dl>}
+      {detail.run.steps.length > 0 && <div className="inspector-section"><h3>Kindaufträge und Schritte</h3>
+        <ol className="task-children">{detail.run.steps.map((step) => <li key={step.id}>
+          {step.jobId ? <button className="child-task" type="button" onClick={() => open(`job:${step.jobId}`)}>
+            <Layers3 size={17} aria-hidden /><span>{step.kind === 'MODEL' ? 'Modellaufruf' : step.name}<small>{taskReason(step.state)}</small></span><ChevronRight size={15} aria-hidden />
+          </button> : <p>{step.kind === 'TOOL' ? 'Werkzeug' : 'Modell'} · {step.name} · {taskReason(step.state)}</p>}
+          {own && step.approval?.state === 'PENDING' && <div className="approval-callout">
+            <h4>Werkzeugfreigabe</h4>
+            {step.arguments != null && <pre>{JSON.stringify(step.arguments, null, 2)}</pre>}
+            <p>Gültig bis {formattedTime(step.approval.expiresAt)}</p>
+            <div className="action-row"><button type="button" className="button primary" disabled={busy}
+              onClick={() => void act(() => api.approveAgent(id, step.id, true))}>Einmal freigeben</button>
+              <button type="button" className="button secondary" disabled={busy} onClick={() => void act(() => api.approveAgent(id, step.id, false))}>Ablehnen</button></div>
+          </div>}
+          {own && step.result != null && <details><summary>Schrittergebnis</summary><pre>{JSON.stringify(step.result, null, 2)}</pre></details>}
+        </li>)}</ol>
+      </div>}
+      <ol className="task-timeline">{detail.run.events.map((event, index) => <li key={`${event.at}-${index}`}>
+        <span>{taskReason(event.type)}</span><time dateTime={event.at}>{formattedTime(event.at)}</time>
+      </li>)}</ol>
+    </>}
+    <div className="action-row inspector-actions">
+      {safeCanCancel(view.status) && <button className="button secondary" type="button" disabled={busy}
+        onClick={() => void act(() => kind === 'job' ? api.cancelJob(id) : api.cancelAgent(id))}>Abbrechen</button>}
+      {own && view.canRetry && <button className="button secondary" type="button" disabled={busy} onClick={() => void act(retry)}>Erneut einreihen</button>}
+      {own && finished && <button className="button secondary danger-text" type="button" disabled={busy} onClick={() => {
+        if (window.confirm('Gespeicherte Eingaben und Ausgaben dieses Auftrags löschen?')) void act(() => kind === 'job' ? api.eraseJob(id) : api.eraseAgent(id))
+      }}>Inhalt löschen</button>}
+    </div>
+  </article>
+}
+
+function TaskInspectors({ ids, selected, scope, open, close, select, back, now }: { ids: string[]; selected: string; scope: TaskScope;
+  open: (ref: string) => void; close: (ref: string) => void; select: (ref: string) => void; back: () => void; now: number }) {
+  const key = ids.join(',')
+  const load = useCallback((signal: AbortSignal) => api.taskDetails(scope, key.split(','), signal), [scope, key])
+  const { data, error, loading, refresh } = usePolling(load, 3500)
+  const details = new Map(data?.map((row) => [`${row.type}:${row.type === 'job' ? row.job.id : row.run.id}`, row]))
+  const ordered = selected ? [selected, ...ids.filter((ref) => ref !== selected)] : ids
+  return <aside className="task-inspector" aria-label="Geöffnete Aufträge">
+    <div className="inspector-toolbar"><h2>Geöffnete Aufträge</h2><button className="button quiet-action inspector-back" type="button" onClick={back}>
+      <ArrowLeft size={16} aria-hidden /> Zur Liste</button></div>
+    <div className="inspector-tabs" aria-label="Offene Aufträge">{ids.map((ref) => {
+      const item = details.get(ref)
+      return <button key={ref} type="button" className="button secondary" aria-pressed={selected === ref} onClick={() => select(ref)}>
+        {item?.type === 'run' ? item.run.agentName : item?.type === 'job' && item.job.kind === 'EMBED' ? 'Embedding' : ref.startsWith('job:') ? 'Inferenz' : 'Agent'}
+      </button>
+    })}</div>
+    {error && <ErrorState error={error.cause} retry={refresh} />}
+    {!data && !error && <LoadingState />}
+    {data && ordered.map((ref) => {
+      const detail = details.get(ref)
+      return <div key={ref} className={selected === ref ? 'inspector-selected' : 'inspector-secondary'}>
+        {detail ? <TaskInspector detail={detail} open={open} scope={scope} close={() => close(ref)} refresh={refresh} now={now} /> :
+          <div className="inspector-card section-title">{loading ? <LoadingState /> : <p>Dieser Auftrag ist für dein Konto nicht verfügbar.</p>}<button className="button icon-button"
+            type="button" aria-label="Auftrag schließen" onClick={() => close(ref)}><X size={17} aria-hidden /></button></div>}
+      </div>
+    })}
+  </aside>
+}
+
+export function Tasks({ scope }: { scope: TaskScope }) {
+  const [query, setQuery] = useSearchParams()
+  const requestedSearch = query.get('q') ?? ''
+  const [searchForm, setSearch] = useState({ query: requestedSearch, input: requestedSearch })
+  const search = searchForm.query === requestedSearch ? searchForm.input : requestedSearch
+  const { session } = useAuth()
+  const widthKey = session.status === 'authenticated' ? `ai-harness.inspector.${session.user.id}.${scope}` : ''
+  const [inspectorWidth, setInspectorWidth] = useState(() => {
+    try {
+      const saved = Number(localStorage.getItem(widthKey))
+      if (saved >= 34 && saved <= 60) return saved
+    } catch { /* Optional display preference. */ }
+    return 43
+  })
+  const [now, setNow] = useState(Date.now)
+  const [mobileList, setMobileList] = useState(false)
+  const previous = useRef<string[]>([])
+  const listTop = useRef<HTMLDivElement>(null)
+  const ids = pinned(query)
+  const focused = ids.includes(query.get('focus') ?? '') ? query.get('focus')! : ids.at(-1) ?? ''
+  const stage = query.get('stage') ?? ''
+  const params = new URLSearchParams({ scope })
+  for (const key of filterKeys) { const value = query.get(key); if (value) params.set(key, value) }
+  if (scope === 'own') params.delete('node')
+  const urlQuery = params.toString()
+  const load = useCallback((signal: AbortSignal) => api.activity(scope, signal), [scope])
+  const activity = usePolling(load, 6000)
+  const nodes = useCallback((signal: AbortSignal) => scope === 'global' ? api.compute(signal) : Promise.resolve([]), [scope])
+  const resources = usePolling(nodes, 30000)
+  useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 15000); return () => clearInterval(timer) }, [])
+
+  function filter(key: string, value: string) {
+    const next = new URLSearchParams(query)
+    if (value) next.set(key, value)
+    else next.delete(key)
+    next.delete('cursor')
+    previous.current = []
+    setQuery(next)
+  }
+
+  function applyPins(nextPins: string[], focus: string) {
+    const next = new URLSearchParams(query)
+    for (const key of ['pin', 'job', 'run', 'focus']) next.delete(key)
+    nextPins.forEach((value) => next.append('pin', value))
+    if (focus) next.set('focus', focus)
+    setQuery(next)
+  }
+
+  function open(ref: string) {
+    const next = ids.includes(ref) ? ids : [...ids.slice(-(pinLimit - 1)), ref]
+    applyPins(next, ref)
+    setMobileList(false)
+  }
+
+  function close(ref: string) {
+    const remaining = ids.filter((id) => id !== ref)
+    applyPins(remaining, ref === focused ? remaining.at(-1) ?? '' : focused)
+  }
+
+  function nextPage(cursor: string, backward = false) {
+    if (!backward) previous.current.push(query.get('cursor') ?? '')
+    const next = new URLSearchParams(query)
+    if (cursor) next.set('cursor', cursor)
+    else next.delete('cursor')
+    setQuery(next)
+    listTop.current?.scrollIntoView({ block: 'nearest' })
+  }
+  const showMobileDetail = ids.length > 0 && !mobileList
+  return <div className="task-center">
+    <header className="task-page-header page-heading heading-with-action">
+      <div><h1>{scope === 'global' ? 'Globale Aufgaben' : 'Aufgaben'}</h1></div>
+      {scope === 'own' && <Link className="button primary" to="/assistant"><Zap size={17} aria-hidden /> Zum Assistant</Link>}
+    </header>
+    <TaskMetrics counts={activity.data} selected={stage} filter={(value) => filter('stage', value)} />
+    {activity.error && <ErrorState error={activity.error.cause} retry={activity.refresh} />}
+    <div className="task-list-divider" ref={listTop} />
+    <div className={`tasks-layout ${ids.length ? 'with-inspector' : ''} ${showMobileDetail ? 'mobile-show-detail' : ''}`}
+      style={{ gridTemplateColumns: ids.length ? `minmax(0, ${100 - inspectorWidth}fr) minmax(0, ${inspectorWidth}fr)` : undefined }}>
+      <div className="task-list-pane">
+        <div className="task-list-heading"><h2>Auftragsliste</h2>
+          {ids.length > 0 && <button className="button secondary mobile-open-detail" type="button" onClick={() => setMobileList(false)}>{ids.length} geöffnet</button>}
+          {ids.length > 0 && <label className="inspector-size" title="Detailbreite ändern">Detailbreite<input type="range" min={34} max={60}
+            value={inspectorWidth} onChange={(event) => {
+              const value = Number(event.target.value)
+              setInspectorWidth(value)
+              try { localStorage.setItem(widthKey, String(value)) } catch { /* Optional display preference. */ }
+            }} /></label>}
+        </div>
+        <div className="task-filter-row">
+          <form onSubmit={(event: FormEvent) => { event.preventDefault(); filter('q', search.trim()) }} className="workspace-search">
+            <Search size={17} aria-hidden /><input type="search" value={search} maxLength={100} onChange={(event) => {
+              setSearch({ query: requestedSearch, input: event.target.value }); if (!event.target.value) filter('q', '')
+            }} placeholder="Aufgaben suchen" aria-label="Aufgaben suchen" />
+            <button type="submit" className="button icon-button" aria-label="Suchen"><ArrowDown size={16} aria-hidden /></button>
+          </form>
+          <label className="task-sort"><span>Sortierung</span><select value={query.get('sort') ?? 'action'} onChange={(e) => filter('sort', e.target.value)}>
+            <option value="action">Handlungsbedarf</option><option value="recent">Neueste zuerst</option><option value="priority">Priorität</option>
+          </select></label>
+        </div>
+        <details className="task-filters"><summary><Filter size={16} aria-hidden /> Filter</summary>
+          <div className="filter-fields">
+            <label>Status<select value={stage} onChange={(e) => filter('stage', e.target.value)}><option value="">Alle</option>
+              {Object.entries(stageLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
+            <label>Quelle<select value={query.get('source') ?? ''} onChange={(e) => filter('source', e.target.value)}><option value="">Alle</option>
+              {Object.entries(sourceNames).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
+            <label>Typ<select value={query.get('type') ?? ''} onChange={(e) => filter('type', e.target.value)}><option value="">Alle</option>
+              <option value="agents">Agent</option><option value="inference">Inferenz</option><option value="embedding">Embedding</option></select></label>
+            <label>Priorität<select value={query.get('priority') ?? ''} onChange={(e) => filter('priority', e.target.value)}><option value="">Alle</option>
+              <option value="INTERACTIVE">Interaktiv</option><option value="NORMAL">Normal</option></select></label>
+            <label>Ab Datum<input type="date" value={query.get('since') ?? ''} onChange={(e) => filter('since', e.target.value)} /></label>
+            {scope === 'global' && <>
+              <label>Node<select value={query.get('node') ?? ''} onChange={(e) => filter('node', e.target.value)}><option value="">Alle</option>
+                {resources.data?.map((node) => <option key={node.id} value={node.id}>{node.name}</option>)}</select></label>
+              <form onSubmit={(event) => { event.preventDefault(); filter('model', String(new FormData(event.currentTarget).get('model')).trim()) }}>
+                <label>Modell<input type="search" name="model" defaultValue={query.get('model') ?? ''} maxLength={100} /></label>
+                <button className="button secondary" type="submit">Anwenden</button>
+              </form>
+            </>}
+            {query.has('session') && <button className="button secondary" type="button" onClick={() => filter('session', '')}>Sitzungsfilter lösen</button>}
+          </div>
+        </details>
+        <TaskList key={urlQuery} urlQuery={urlQuery} allPins={ids} open={open} now={now} onNext={nextPage}
+          onPrevious={query.has('cursor') ? () => nextPage(previous.current.pop() ?? '', true) : undefined} />
+      </div>
+      {ids.length > 0 && <TaskInspectors key={scope} ids={ids} selected={focused} scope={scope} open={open} close={close}
+        select={(ref) => applyPins(ids, ref)} back={() => setMobileList(true)} now={now} />}
+    </div>
+  </div>
 }

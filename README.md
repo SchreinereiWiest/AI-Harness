@@ -50,6 +50,10 @@ Der Anmelde-Endpunkt begrenzt Fehlversuche je direkter Verbindungspartner-IP. Hi
 
 Jede API-Antwort enthält `X-Request-Id`. Fehlerantworten liefern `error.code`, `error.message` und `error.requestId`. Der Anwendungslogger erfasst Ereignisname, Anfrage-ID, HTTP-Methode, Status und Dauer.
 
+## Arbeitsplatz und Administration
+
+Der [Arbeitsplatz](docs/workspaces.md) bündelt persönliche Chats und Aufgaben. Die Administration öffnet Systemübersicht, Compute, Modelle, Agents, Integrationen und globale Aufträge in einem eigenen Arbeitsbereich. Die Dokumentation beschreibt die Rollen, Deep Links und Migration der bisherigen Chatdaten.
+
 ## Entwicklung, Migrationen und Tests
 
 Für Entwicklung direkt auf dem Host sind Node.js 24 und pnpm 12.9.0 vorgesehen. `pnpm install --frozen-lockfile` verwendet das gemeinsame Lockfile. Eine erreichbare Entwicklungsdatenbank wird über `DATABASE_URL` konfiguriert. Hostmodus und Compose verwenden getrennte Startwege. Im Hostmodus startet `pnpm dev` die Dienste auf `127.0.0.1:5175` und `127.0.0.1:5100`. Der Vite-Proxy verwendet `DEV_API_TARGET` für ein abweichendes API-Ziel. `APP_ORIGIN` muss der im Browser verwendeten Frontend-Adresse entsprechen.

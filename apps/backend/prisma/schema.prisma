@@ -22,6 +22,7 @@ model User {
   inferenceJobs InferenceJob[]
   agentSessions AgentSession[]
   agentRequestKeys AgentRequestKey[]
+  conversations Conversation[]
 }
 
 model Session {
@@ -117,6 +118,7 @@ model InferenceJob {
   reservedMiB    Int?
   held           Boolean          @default(false)
   agentStep      AgentStep?
+  conversationTurn ConversationTurn?
 
   @@unique([ownerId, idempotencyKey])
   @@index([ownerId, createdAt])
@@ -157,6 +159,7 @@ model AgentSession {
   owner     User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
   createdAt DateTime @default(now())
   runs      AgentRun[]
+  conversation Conversation?
 
   @@index([ownerId, createdAt])
 }
@@ -196,6 +199,7 @@ model AgentRun {
   leaseUntil     DateTime?
   steps          AgentStep[]
   requestKey     AgentRequestKey?
+  conversationTurn ConversationTurn?
   updatedAt      DateTime @updatedAt
 
   @@index([sessionId, createdAt])
@@ -241,4 +245,44 @@ model AgentApproval {
   expiresAt   DateTime
   decidedAt   DateTime?
   decidedBy   String? @db.Uuid
+}
+
+enum ConversationMode {
+  DIRECT
+  AGENT
+}
+
+model Conversation {
+  id             String           @id @default(uuid()) @db.Uuid
+  ownerId        String           @db.Uuid
+  owner          User             @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  title          String
+  mode           ConversationMode
+  agentSessionId String?          @unique @db.Uuid
+  agentSession   AgentSession?    @relation(fields: [agentSessionId], references: [id], onDelete: SetNull)
+  forkedFromId   String?          @db.Uuid
+  archivedAt     DateTime?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+  turns          ConversationTurn[]
+
+  @@index([ownerId, archivedAt, updatedAt, id])
+}
+
+model ConversationTurn {
+  id             String        @id @default(uuid()) @db.Uuid
+  conversationId String        @db.Uuid
+  conversation   Conversation  @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  requestKey     String        @db.Uuid
+  fingerprint    String
+  sequence       Int
+  originId       String?       @db.Uuid
+  jobId          String?       @unique @db.Uuid
+  job            InferenceJob? @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  runId          String?       @unique @db.Uuid
+  run            AgentRun?     @relation(fields: [runId], references: [id], onDelete: Cascade)
+  createdAt      DateTime      @default(now())
+
+  @@unique([conversationId, requestKey])
+  @@unique([conversationId, sequence])
 }

@@ -29,9 +29,9 @@ export function audit(row: Pick<Run, 'events'>, type: string) {
   return json([...events, { type, at: new Date().toISOString() }].slice(-30))
 }
 
-export function view(row: Run, owner: string): AgentRunView {
+export function view(row: Run, owner: string, operating = false): AgentRunView {
   const own = row.session.ownerId === owner
-  const retained = own && (active.includes(row.status) || Boolean(row.payloadUntil && row.payloadUntil > new Date()))
+  const retained = own && !operating && (active.includes(row.status) || Boolean(row.payloadUntil && row.payloadUntil > new Date()))
   return {
     id: row.id, own, agentId: row.session.agentId, agentName: row.session.agent.name, sessionId: row.sessionId,
     status: row.status, revision: row.revision, reason: row.reason, retryOfId: row.retryOfId,
@@ -56,6 +56,56 @@ export function createAgentStore(db: Database, config: AgentConfig | null, reten
     finishedAt: new Date(), payloadUntil: new Date(Date.now() + retentionHours * 3600000),
     payload: null, worker: null, leaseUntil: null,
   })
+  async function enqueue(tx: Tx, ownerId: string, key: string, input: {
+    sessionId?: string; text?: string; retryOfId?: string; context?: { user: string | null; assistant: string | null }[];
+  }) {
+    const hash = fingerprint(input)
+    const replay = await tx.agentRequestKey.findUnique({ where: { ownerId_key: { ownerId, key } } })
+    if (replay) {
+      const row = await tx.agentRun.findFirst({ where: { id: replay.runId, session: { ownerId } }, include: runDetails })
+      if (!row || row.fingerprint !== hash) throw new ApiError(409, 'IDEMPOTENCY_CONFLICT', 'The request key was already used.')
+      return row
+    }
+    const definition = config && await tx.agentDefinition.findUnique({ where: { id: agentId } })
+    if (!config || !definition?.enabled || definition.healthSignature !== config.signature || definition.state !== 'reachable') {
+      throw new ApiError(503, 'AGENT_UNAVAILABLE', 'The agent runtime is unavailable.')
+    }
+    const before = input.retryOfId && await tx.agentRun.findFirst({
+      where: { id: input.retryOfId, session: { ownerId } }, include: runDetails,
+    })
+    if (input.retryOfId && (!before || !view(before, ownerId).canRetry)) throw absent()
+    const text = before ? before.input! : input.text!
+    const sessionId = before ? before.sessionId : input.sessionId
+    const session = sessionId
+      ? await tx.agentSession.findFirst({ where: { id: sessionId, ownerId, agentId } })
+      : await tx.agentSession.create({ data: { agentId, ownerId } })
+    if (!session) throw absent()
+    const state = { status: { in: active } }
+    if (await tx.agentRun.count({ where: { ...state, session: { ownerId } } }) >= 4 ||
+        await tx.agentRun.count({ where: state }) >= 64 ||
+        await tx.agentRun.count({ where: { ...state, sessionId: session.id } })) {
+      throw new ApiError(429, 'AGENT_QUEUE_FULL', 'The agent queue or session is busy.')
+    }
+    // Unklarer Dispatch darf in derselben Sitzung weder implizit fortgesetzt noch wiederholt werden.
+    if (await tx.agentRun.count({ where: { sessionId: session.id, status: 'INTERRUPTED' } })) {
+      throw new ApiError(409, 'AGENT_SESSION_INTERRUPTED', 'The previous run state is unknown.')
+    }
+    const recent = input.context ?? (await tx.agentRun.findMany({ where: { sessionId: session.id, status: 'SUCCEEDED',
+        payloadUntil: { gt: new Date() }, ...(before ? { createdAt: { lt: before.createdAt } } : {}) },
+      orderBy: { createdAt: 'desc' }, take: 2, select: { input: true, output: true } })).reverse().map(({ input, output }) => ({ user: input, assistant: output }))
+    // Verlauf wird begrenzt aus eigenen, noch aufbewahrten Läufen aufgebaut.
+    const payload = JSON.stringify({ instruction: 'Antworte standardmäßig auf Deutsch.',
+      history: recent.map((entry) => ({ user: entry.user?.slice(0, 400), assistant: entry.assistant?.slice(0, 600) })),
+      user: text })
+    const id = randomUUID()
+    const row = await tx.agentRun.create({ data: {
+      id, sessionId: session.id, input: text, payload, idempotencyKey: id, fingerprint: hash, profile: config.signature,
+      agentVersion: definition.version, deadline: new Date(Date.now() + config.timeoutMs), retryOfId: input.retryOfId,
+      events: json([{ at: new Date().toISOString(), type: 'QUEUED' }]),
+    }, include: runDetails })
+    await tx.agentRequestKey.create({ data: { ownerId, key, runId: row.id } })
+    return row
+  }
   return {
     async definition() {
       if (!config) return null
@@ -64,55 +114,12 @@ export function createAgentStore(db: Database, config: AgentConfig | null, reten
     owned(id: string, owner: string) {
       return db.agentRun.findFirst({ where: { id, session: { ownerId: owner } }, include: runDetails })
     },
-    enqueue(ownerId: string, key: string, input: { sessionId?: string; text?: string; retryOfId?: string }) {
-      return locked(db, async (tx) => {
-        const hash = fingerprint(input)
-        const replay = await tx.agentRequestKey.findUnique({ where: { ownerId_key: { ownerId, key } } })
-        if (replay) {
-          const row = await tx.agentRun.findFirst({ where: { id: replay.runId, session: { ownerId } }, include: runDetails })
-          if (!row || row.fingerprint !== hash) throw new ApiError(409, 'IDEMPOTENCY_CONFLICT', 'The request key was already used.')
-          return row
-        }
-        const definition = config && await tx.agentDefinition.findUnique({ where: { id: agentId } })
-        if (!config || !definition?.enabled || definition.healthSignature !== config.signature || definition.state !== 'reachable') {
-          throw new ApiError(503, 'AGENT_UNAVAILABLE', 'The agent runtime is unavailable.')
-        }
-        const before = input.retryOfId && await tx.agentRun.findFirst({
-          where: { id: input.retryOfId, session: { ownerId } }, include: runDetails,
-        })
-        if (input.retryOfId && (!before || !view(before, ownerId).canRetry)) throw absent()
-        const text = before ? before.input! : input.text!
-        const sessionId = before ? before.sessionId : input.sessionId
-        const session = sessionId
-          ? await tx.agentSession.findFirst({ where: { id: sessionId, ownerId, agentId } })
-          : await tx.agentSession.create({ data: { agentId, ownerId } })
-        if (!session) throw absent()
-        const state = { status: { in: active } }
-        if (await tx.agentRun.count({ where: { ...state, session: { ownerId } } }) >= 4 ||
-            await tx.agentRun.count({ where: state }) >= 64 ||
-            await tx.agentRun.count({ where: { ...state, sessionId: session.id } })) {
-          throw new ApiError(429, 'AGENT_QUEUE_FULL', 'The agent queue or session is busy.')
-        }
-        // Unklarer Dispatch darf in derselben Sitzung weder implizit fortgesetzt noch wiederholt werden.
-        if (await tx.agentRun.count({ where: { sessionId: session.id, status: 'INTERRUPTED' } })) {
-          throw new ApiError(409, 'AGENT_SESSION_INTERRUPTED', 'The previous run state is unknown.')
-        }
-        const history = await tx.agentRun.findMany({ where: { sessionId: session.id, status: 'SUCCEEDED',
-            payloadUntil: { gt: new Date() }, ...(before ? { createdAt: { lt: before.createdAt } } : {}) },
-          orderBy: { createdAt: 'desc' }, take: 2, select: { input: true, output: true } })
-        // Verlauf wird begrenzt aus eigenen, noch aufbewahrten Läufen aufgebaut.
-        const payload = JSON.stringify({ instruction: 'Antworte standardmäßig auf Deutsch.',
-          history: history.reverse().map((entry) => ({ user: entry.input?.slice(0, 400), assistant: entry.output?.slice(0, 600) })),
-          user: text })
-        const id = randomUUID()
-        const row = await tx.agentRun.create({ data: {
-          id, sessionId: session.id, input: text, payload, idempotencyKey: id, fingerprint: hash, profile: config.signature,
-          agentVersion: definition.version, deadline: new Date(Date.now() + config.timeoutMs), retryOfId: input.retryOfId,
-          events: json([{ at: new Date().toISOString(), type: 'QUEUED' }]),
-        }, include: runDetails })
-        await tx.agentRequestKey.create({ data: { ownerId, key, runId: row.id } })
-        return row
-      })
+    enqueue(ownerId: string, key: string, input: Parameters<typeof enqueue>[3]) {
+      return locked(db, (tx) => enqueue(tx, ownerId, key, input))
+    },
+    async enqueueIn(tx: Tx, ownerId: string, key: string, input: Parameters<typeof enqueue>[3]) {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(684215902)`
+      return enqueue(tx, ownerId, key, input)
     },
     claim(worker: string) {
       return locked(db, async (tx) => {

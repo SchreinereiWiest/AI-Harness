@@ -1,7 +1,8 @@
 import type {
   ApiErrorResponse, ComputeNodeStatus, HealthResponse, LoginInput, NodeConfiguration, NodeInput,
   NodeModels, ReadinessResponse, SessionResponse, InferenceOption, InferenceOverview, InferenceRequest, JobView, JobResult,
-  AgentDefinitionView, AgentRunView, AgentSessionView,
+  AgentDefinitionView, AgentRunView, AgentSessionView, ChatCapability, ChatMode, ChatTurn, ConversationSnapshot,
+  ConversationSummary, Page, TaskCounts, TaskDetail, TaskScope, TaskSummary,
 } from '@ai-harness/shared'
 
 export class ApiError extends Error {
@@ -21,6 +22,7 @@ async function request<T>(
   path: string, options?: RequestInit, acceptedStatus?: number,
 ): Promise<T> {
   const response = await fetch(`/api${path}`, { credentials: 'same-origin', ...options })
+  if (response.status === 401 && !options?.signal?.aborted && !path.startsWith('/auth/')) window.dispatchEvent(new Event('harness-session-expired'))
   if (response.status === 204) return undefined as T
 
   const requestId = response.headers.get('X-Request-Id')
@@ -39,12 +41,30 @@ async function request<T>(
 
 const inferenceJob = (id: string) => `/inference/jobs/${encodeURIComponent(id)}`
 const run = (id: string) => `/agents/runs/${encodeURIComponent(id)}`
-function payload(method: 'POST' | 'PUT', input: object, key?: string): RequestInit {
+function payload(method: 'POST' | 'PUT' | 'PATCH', input: object, key?: string): RequestInit {
   return { method, headers: { 'Content-Type': 'application/json', ...(key ? { 'Idempotency-Key': key } : {}) },
     body: JSON.stringify(input) }
 }
 
+const chat = (id: string) => `/conversations/${encodeURIComponent(id)}`
+
 export const api = {
+  chatCapabilities: (signal: AbortSignal) => request<ChatCapability[]>('/conversations/capabilities', { signal }),
+  conversations: (query: URLSearchParams, signal: AbortSignal) => request<Page<ConversationSummary>>(`/conversations?${query}`, { signal }),
+  conversation: (id: string, signal?: AbortSignal) => request<ConversationSnapshot>(chat(id), { signal }),
+  chatTurns: (id: string, before: string, signal: AbortSignal) => request<Page<ChatTurn>>(`${chat(id)}/turns?before=${encodeURIComponent(before)}`, { signal }),
+  chatEvents: (id: string) => `/api${chat(id)}/events`,
+  createChat: (id: string, mode: ChatMode, forkedFromId?: string) => request<ConversationSummary>('/conversations', payload('POST', { id, mode, forkedFromId })),
+  updateChat: (id: string, changes: { title?: string; archived?: boolean }) => request<ConversationSummary>(chat(id), payload('PATCH', changes)),
+  eraseChat: (id: string) => request<void>(chat(id), { method: 'DELETE' }),
+  sendChat: (id: string, input: { text: string } | { action: 'retry' | 'regenerate'; turnId: string }, key: string) =>
+    request<ChatTurn>(`${chat(id)}/turns`, payload('POST', input, key)),
+  cancelTurn: (id: string, turn: string) => request<void>(`${chat(id)}/turns/${encodeURIComponent(turn)}/cancel`, { method: 'POST' }),
+  tasks: (query: string, signal: AbortSignal) => request<Page<TaskSummary>>(`/tasks?${query}`, { signal }),
+  taskEvents: (query: string) => `/api/tasks/events?${query}`,
+  activity: (scope: TaskScope, signal: AbortSignal) => request<TaskCounts>(`/tasks/counts?scope=${scope}`, { signal }),
+  taskDetails: (scope: TaskScope, ids: string[], signal: AbortSignal) => request<TaskDetail[]>(
+    `/tasks/details?${new URLSearchParams({ scope, ids: ids.join(',') })}`, { signal }),
   agents: (signal: AbortSignal) => request<AgentDefinitionView[]>('/agents/definitions', { signal }),
   agentSessions: (signal: AbortSignal) => request<AgentSessionView[]>('/agents/sessions', { signal }),
   agentRuns: (signal: AbortSignal) => request<AgentRunView[]>('/agents/runs', { signal }),

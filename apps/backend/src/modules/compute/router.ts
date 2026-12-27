@@ -21,19 +21,19 @@ export function createComputeRouter(registry: NodeRegistry, monitor: ComputeMoni
     return node
   }
 
-  router.use(auth.requireSession)
+  router.use(auth.requireSession, admin)
   router.get('/nodes', async (_req, res) => {
     res.json((await registry.list()).map(monitor.nodeStatus))
   })
-  router.get('/nodes/configuration', admin, async (_req, res) => {
+  router.get('/nodes/configuration', async (_req, res) => {
     res.json((await registry.list()).map(nodeConfiguration))
   })
-  router.post('/nodes', admin, json, async (req, res) => {
+  router.post('/nodes', json, async (req, res) => {
     const node = await registry.create(req.body)
     monitor.register(node)
     res.status(201).json(nodeConfiguration(node))
   })
-  router.put('/nodes/:id', admin, json, async (req, res) => {
+  router.put('/nodes/:id', json, async (req, res) => {
     const node = await registry.replace(parseId(req.params.id), req.body)
     if (!node) throw new ApiError(404, 'COMPUTE_NODE_NOT_FOUND', 'Compute node not found.')
     monitor.register(node)
@@ -42,7 +42,7 @@ export function createComputeRouter(registry: NodeRegistry, monitor: ComputeMoni
   router.get('/nodes/:id/gpus', async (req, res) => {
     res.json(monitor.nodeStatus(await getNode(req.params.id)))
   })
-  router.post('/nodes/:id/check', admin, async (req, res) => {
+  router.post('/nodes/:id/check', async (req, res) => {
     const node = await getNode(req.params.id)
     if (!node.enabled) throw new ApiError(409, 'COMPUTE_NODE_DISABLED', 'Enable the compute node before testing it.')
     monitor.check(node)

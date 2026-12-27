@@ -1,5 +1,5 @@
 {
-  description = "AI Harness isolated Hermes Node adapter";
+  description = "AI Harness native Hermes Node adapter and Speech Bridge";
 
   inputs = {
     hermes.url = "github:NousResearch/hermes-agent/064c0c9df2d1df27a813b5978bcd11fd757dcb2d";
@@ -32,6 +32,7 @@
         {
           default = package;
           harness-node-adapter = package;
+          harness-speech-bridge = pkgs.callPackage ./infrastructure/nixos/speech-bridge-package.nix { };
         }
       );
       nixosModules.default =
@@ -41,6 +42,14 @@
           services.harness-node-adapter.package =
             nixpkgs.lib.mkDefault
               self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+        };
+      nixosModules.speech-bridge =
+        { pkgs, ... }:
+        {
+          imports = [ ./infrastructure/nixos/speech-bridge.nix ];
+          services.harness-speech-bridge.package =
+            nixpkgs.lib.mkDefault
+              self.packages.${pkgs.stdenv.hostPlatform.system}.harness-speech-bridge;
         };
     };
 }

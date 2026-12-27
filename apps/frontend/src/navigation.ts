@@ -1,17 +1,28 @@
-import {
-  Bot, Cable, Cpu, Gauge, LayoutDashboard, ListChecks, MessagesSquare, Settings,
-} from 'lucide-react'
+import { Bot, Cable, Cpu, FlaskConical, Gauge, LayoutDashboard, ListChecks, MessagesSquare, Settings } from 'lucide-react'
 
-export const overview = { to: '/', label: 'Übersicht', icon: LayoutDashboard }
-
-const areas = [
+export const userNavigation = [
   { to: '/assistant', label: 'Assistant', icon: MessagesSquare },
   { to: '/aufgaben', label: 'Aufgaben', icon: ListChecks },
-  { to: '/agents', label: 'Agents', icon: Bot },
-  { to: '/modelle', label: 'Modelle', icon: Cpu },
-  { to: '/compute', label: 'Compute', icon: Gauge },
-  { to: '/integrationen', label: 'Integrationen', icon: Cable },
+  { to: '/einstellungen', label: 'Einstellungen', icon: Settings },
 ]
 
-export const settings = { to: '/einstellungen', label: 'Einstellungen', icon: Settings }
-export const navigation = [overview, ...areas, settings]
+export const adminNavigation = [
+  { to: '/admin', label: 'Systemübersicht', icon: LayoutDashboard },
+  { to: '/admin/aufgaben', label: 'Aufgaben', icon: ListChecks },
+  { to: '/admin/compute', label: 'Compute', icon: Gauge },
+  { to: '/admin/modelle', label: 'Modelle', icon: Cpu },
+  { to: '/admin/agents', label: 'Agents', icon: Bot },
+  { to: '/admin/integrationen', label: 'Integrationen', icon: Cable },
+  { to: '/admin/playground', label: 'Playground', icon: FlaskConical },
+  { to: '/admin/einstellungen', label: 'Systemeinstellungen', icon: Settings },
+]
+
+const workspaceKey = (userId: string) => `ai-harness.workspace.${userId}`
+
+export function rememberWorkspace(userId: string, admin: boolean) {
+  try { localStorage.setItem(workspaceKey(userId), admin ? 'admin' : 'user') } catch { /* Optional display preference. */ }
+}
+
+export function previousWorkspace(userId: string) {
+  try { return localStorage.getItem(workspaceKey(userId)) === 'admin' } catch { return false }
+}

@@ -6,6 +6,7 @@ import { decodeBody, RemoteFailure, type TargetClient } from './transport.js'
 import type { InferenceConfig } from '../../modules/inference/validation.js'
 
 export interface ProviderUsage {
+  finishReason?: 'length'
   providerMs: number | null
   loadMs: number | null
   promptTokens: number | null
@@ -100,7 +101,7 @@ export async function readChat(body: AsyncIterable<Buffer>, delta: Hooks['delta'
       if (text.length > 100_000 || (limits && Buffer.byteLength(text) > 32768)) throw new RemoteFailure('invalid_response')
       await delta(content)
     }
-    if (result.data.done) usage = providerUsage(raw)
+    if (result.data.done) usage = { ...providerUsage(raw), ...(raw.done_reason === 'length' ? { finishReason: 'length' as const } : {}) }
   }
 
   for await (const chunk of body) {

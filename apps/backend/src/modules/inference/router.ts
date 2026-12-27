@@ -51,10 +51,10 @@ export function createInferenceRouter(
     return parsed.data
   }
 
-  function result(row: InferenceRow & { agentStep?: { runId: string } | null }, owner: string): JobResult {
+  function result(row: InferenceRow & { agentStep?: { runId: string } | null }, owner: string, technical: boolean): JobResult {
     const retained = !terminal(row.status) || Boolean(row.payloadUntil && row.payloadUntil > new Date())
     return {
-      job: view(row, owner), revision: row.revision, text: retained ? row.text : null,
+      job: view(row, owner, technical), revision: row.revision, text: retained ? row.text : null,
       embeddings: retained ? row.embeddings as number[][] | null : null,
     }
   }
@@ -96,7 +96,7 @@ export function createInferenceRouter(
     }
     next()
   })
-  router.get('/options', async (_req, res) => {
+  router.get('/options', auth.requireRole('ADMIN'), async (_req, res) => {
     const options: InferenceOption[] = []
     for (const snapshot of await snapshots(compute)) {
       const inventory = snapshot.inventory.models.filter((model) => model.installed !== false)
@@ -121,7 +121,7 @@ export function createInferenceRouter(
     }
     res.json(options)
   })
-  router.get('/overview', async (_req, res) => {
+  router.get('/overview', auth.requireRole('ADMIN'), async (_req, res) => {
     await recoverPeriodically()
     const user = res.locals.user!
     const where = user.role === 'ADMIN' ? {} : { ownerId: user.id }
@@ -167,7 +167,7 @@ export function createInferenceRouter(
       },
       orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], take: 100, select: metadata,
     })
-    res.json(rows.map((row) => view(row, user.id)))
+    res.json(rows.map((row) => view(row, user.id, user.role === 'ADMIN')))
   })
   router.post('/jobs', json, async (req, res) => {
     const owner = res.locals.user!.id
@@ -178,7 +178,7 @@ export function createInferenceRouter(
     })
     if (!exists) await validateSelection(input)
     const row = await store.enqueue(owner, requestKey, input)
-    res.location(`/api/inference/jobs/${row.id}`).status(202).json(view(row, owner))
+    res.location(`/api/inference/jobs/${row.id}`).status(202).json(view(row, owner, res.locals.user!.role === 'ADMIN'))
   })
   router.get('/jobs/:id', async (req, res) => {
     const user = res.locals.user!
@@ -186,11 +186,11 @@ export function createInferenceRouter(
       where: { id: id(req.params.id), ownerId: user.role === 'ADMIN' ? undefined : user.id }, select: metadata,
     })
     if (!row) throw absent()
-    res.json(view(row, user.id))
+    res.json(view(row, user.id, user.role === 'ADMIN'))
   })
   router.get('/jobs/:id/result', async (req, res) => {
     const owner = res.locals.user!.id
-    res.json(result(await owned(id(req.params.id), owner), owner))
+    res.json(result(await owned(id(req.params.id), owner), owner, res.locals.user!.role === 'ADMIN'))
   })
   router.delete('/jobs/:id/result', async (req, res) => {
     const owner = res.locals.user!.id
@@ -202,7 +202,7 @@ export function createInferenceRouter(
     const user = res.locals.user!
     const row = await store.cancel(id(req.params.id), user.id, user.role === 'ADMIN')
     if (!row) throw absent()
-    res.json(view(row, user.id))
+    res.json(view(row, user.id, user.role === 'ADMIN'))
   })
   router.post('/jobs/:id/retry', async (req, res) => {
     const owner = res.locals.user!.id
@@ -214,7 +214,7 @@ export function createInferenceRouter(
     const input = parseInferenceRequest(job.request)
     await validateSelection(input)
     const created = await store.enqueue(owner, key(req.get('Idempotency-Key')), input, job.id)
-    res.location(`/api/inference/jobs/${created.id}`).status(202).json(view(created, owner))
+    res.location(`/api/inference/jobs/${created.id}`).status(202).json(view(created, owner, res.locals.user!.role === 'ADMIN'))
   })
 
   router.get('/jobs/:id/events', async (req, res) => {
@@ -235,13 +235,14 @@ export function createInferenceRouter(
     let ping = Date.now()
     try {
       while (!controller.signal.aborted && !stopping() && Date.now() < until) {
-        if ((await auth.resolveSession(req))?.id !== owner || controller.signal.aborted) break
+        const session = await auth.resolveSession(req)
+        if (session?.id !== owner || session.role !== res.locals.user!.role || controller.signal.aborted) break
         const revision = String(row.revision)
         if (revision !== last) {
           const event = terminal(row.status) ? (row.status === 'SUCCEEDED' ? 'final' : 'failed') :
             row.text ? 'delta' : 'status'
           // Ein Snapshot ersetzt den sichtbaren Text. Reconnects können keine Tokens doppelt anhängen.
-          if (!res.write(`id: ${revision}\nevent: ${event}\ndata: ${JSON.stringify(result(row, owner))}\n\n`)) break
+          if (!res.write(`id: ${revision}\nevent: ${event}\ndata: ${JSON.stringify(result(row, owner, res.locals.user!.role === 'ADMIN'))}\n\n`)) break
           last = revision
           ping = Date.now()
         } else if (Date.now() - ping >= 10_000) {

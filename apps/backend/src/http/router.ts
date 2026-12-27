@@ -14,6 +14,8 @@ import { createTargetClient } from '../adapters/compute/transport.js'
 import { readAgentsConfig } from '../modules/agents/config.js'
 import { createAgentGateway } from '../modules/agents/gateway.js'
 import { createAgentsRouter } from '../modules/agents/router.js'
+import { createConversationsRouter } from '../modules/conversations/router.js'
+import { createTasksRouter } from '../modules/tasks/router.js'
 import { readInferenceConfig } from '../modules/inference/validation.js'
 
 export function createApiRouter(config: Config, db: Database, isShuttingDown: () => boolean, compute: ComputeModule) {
@@ -49,6 +51,8 @@ export function createApiRouter(config: Config, db: Database, isShuttingDown: ()
   router.use('/compute', createComputeRouter(compute.registry, compute.monitor, auth))
   router.use('/inference', createInferenceRouter(db, compute, auth, isShuttingDown, config.APP_ORIGIN))
   router.use('/models', createModelsRouter(compute.registry, compute.monitor, auth))
+  router.use('/conversations', createConversationsRouter(db, auth, compute, agents, readInferenceConfig(), isShuttingDown, config.APP_ORIGIN))
+  router.use('/tasks', createTasksRouter(db, auth, isShuttingDown, config.APP_ORIGIN))
   router.use('/agents', createAgentsRouter(db, auth, agents, runtime, readInferenceConfig().INFERENCE_RETENTION_HOURS,
     config.APP_ORIGIN, isShuttingDown))
   return router

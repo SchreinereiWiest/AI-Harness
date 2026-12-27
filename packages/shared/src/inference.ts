@@ -63,6 +63,7 @@ export interface InferenceOption {
 
 export interface JobUsage {
   queueMs: number | null
+  resourceWaitMs?: number | null
   runtimeMs: number | null
   ttftMs: number | null
   providerMs: number | null

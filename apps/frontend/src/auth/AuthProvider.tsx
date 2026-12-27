@@ -21,6 +21,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => controller.abort()
   }, [attempt])
 
+  const identity = session.status === 'authenticated' ? `${session.user.id}:${session.user.role}` : null
+  useEffect(() => {
+    if (!identity) return
+    const controller = new AbortController()
+    function expired() { setSession({ status: 'guest' }) }
+    function verify() {
+      void api.session(controller.signal).then(({ user }) => {
+        if (!controller.signal.aborted) setSession((current) => current.status === 'authenticated' &&
+          (current.user.id !== user.id || current.user.role !== user.role || current.user.email !== user.email)
+          ? { status: 'authenticated', user } : current)
+      }, (error: unknown) => {
+        if (!controller.signal.aborted && error instanceof ApiError && error.status === 401) expired()
+      })
+    }
+    window.addEventListener('harness-session-expired', verify)
+    window.addEventListener('focus', verify)
+    const timer = setInterval(() => { if (!document.hidden) verify() }, 30000)
+    return () => {
+      controller.abort()
+      clearInterval(timer)
+      window.removeEventListener('focus', verify)
+      window.removeEventListener('harness-session-expired', verify)
+    }
+  }, [identity])
+
   function reload() {
     setSession({ status: 'loading' })
     setAttempt((previous) => previous + 1)

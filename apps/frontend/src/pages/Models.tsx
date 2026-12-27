@@ -33,7 +33,7 @@ function ModelDetails({ model, option }: { model: ModelDeployment; option?: Infe
         <div><dt>Inferenz</dt><dd>{option?.available ? 'Ausführbar' : option?.policy ? 'Derzeit nicht ausführbar' : 'Nicht freigegeben'}</dd></div>
         <div><dt>VRAM-Schätzung</dt><dd>{option?.policy?.memoryMiB ? `${option.policy.memoryMiB} MiB` : 'N/A'}</dd></div>
       </dl>
-      {option?.policy && <Link className="text-link" to={`/assistant?${new URLSearchParams({
+      {option?.policy && <Link className="text-link" to={`/admin/playground?${new URLSearchParams({
         node: option.model.nodeId, model: option.model.name,
       })}`}>Im Assistant öffnen</Link>}
     </details>

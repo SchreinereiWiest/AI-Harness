@@ -48,3 +48,13 @@ export type {
 } from './inference.js'
 
 export type { AgentDefinitionView, AgentRunView, AgentSessionView, AgentStatus, AgentStepView } from './agents.js'
+
+export type {
+  SpeechAudioRate, SpeechCapabilities, SpeechContract, SpeechErrorCode, SpeechErrorResponse, SpeechHealth,
+  SpeechLanguage, SpeechLimits, SpeechSynthesisInput, SpeechTranscript, SpeechUnavailableReason, SpeechWavFormat,
+} from './speech.js'
+
+export type {
+  ChatCapability, ChatMode, ChatTurn, ConversationSnapshot, ConversationSummary, Page,
+  TaskCounts, TaskDetail, TaskScope, TaskStage, TaskStatus, TaskSummary, TaskType,
+} from './workspace.js'

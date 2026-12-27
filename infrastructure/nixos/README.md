@@ -40,3 +40,7 @@ Der Nix-Build gleicht den Hermes-Pin im Anwendungscode mit dem gepinnten Hermes-
 Für die Text-Abnahme nutzt `AGENT_RUNTIME` den zur Build-Metadatei passenden Bridge-Pin, `runtimeModel: "hermes-agent"`, denselben Alias wie die Node, einen registrierten M2-Compute-Node, einen bestätigten Modell-Digest und dessen gemessenen GPU-Speicherbedarf. Konfiguriere höchstens sechs Modellaufrufe, `thinking: false`, `toolCalls: 0` und `tools: []`. Der Harness bleibt für Modellwahl, GPU-Reservierung, Datenschutzfilter, Freigaben und Laufbudgets zuständig.
 
 Die [Adapter-Dokumentation](../../apps/node-adapter/README.md) beschreibt den synthetischen Test. Für die tatsächliche Abnahme sind Preflight unter der Service-UID, TLS in beiden Richtungen, nftables-Negativtests, Textlauf über M2, SSE, Replay, Abbruch, Neustart und der Package-Rollback auf der Zielumgebung erforderlich.
+
+## Native Speech Bridge
+
+Die [Speech-Bridge-Betriebsanleitung](speech-bridge.md) beschreibt das separate Flake-Modul und Package für die vorhandenen lokalen Wyoming-Dienste, den HTTPS-Zugang und die Betreiberabnahme.

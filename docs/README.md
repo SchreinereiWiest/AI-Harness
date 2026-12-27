@@ -6,6 +6,7 @@ Das Setup besteht aus einem Kubernetes-Deployment für AI Harness und einer dedi
 | --- | --- |
 | [Kubernetes](kubernetes.md) | Images, PostgreSQL, Kustomize, Secrets, Traefik, Modelle, Agent-Freigabe und Rollback |
 | [NixOS AI-Node](ai-node.md) | Hardware, NixOS-Flake, Netzwerk, Credentials, native Adapter-Installation, Abnahme und Instandhaltung |
+| [Arbeitsplatz](workspaces.md) | Rollen, Altlinks, Chat-Migration, Live-Streams und Aufgaben-Center |
 
 ## Verantwortlichkeiten
 

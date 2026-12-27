@@ -79,7 +79,7 @@ export function Overview() {
       {readiness?.status === 'rejected' && <ErrorState error={readiness.reason} retry={refresh} />}
       <ComputeOverview />
       <section className="panel node-panel overview-compute">
-        <div className="section-title"><h2>Inferenzaufträge</h2><Link to="/aufgaben" className="text-link">Aufgaben öffnen</Link></div>
+        <div className="section-title"><h2>Inferenzaufträge</h2><Link to="/admin/aufgaben" className="text-link">Aufgaben öffnen</Link></div>
         {inference && <dl className="kpi-grid">
           <div><dt>Laufend</dt><dd>{inference.running}</dd></div>
           <div><dt>Wartend</dt><dd>{inference.waiting}</dd></div>

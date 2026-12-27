@@ -1,76 +1,87 @@
-import { LogOut, Menu, X } from 'lucide-react'
-import { useState } from 'react'
-import { NavLink, Outlet, useLocation } from 'react-router-dom'
+import { Activity, ArrowLeftRight, ChevronLeft, LogOut, Menu, PanelsTopLeft, Settings } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
+import { api } from '../api'
 import { useAuth } from '../auth/context'
-import { navigation } from '../navigation'
+import { usePolling } from '../hooks/usePolling'
+import { adminNavigation, rememberWorkspace, userNavigation } from '../navigation'
 import { Brand } from './Brand'
+import { Drawer } from './Drawer'
 import { ErrorState } from './States'
 import { ThemeToggle } from './Theme'
 
-export function AppShell() {
+export function AppShell({ admin = false }: { admin?: boolean }) {
   const location = useLocation()
   const { session, signOut } = useAuth()
   const [menuLocation, setMenuLocation] = useState<string>()
+  const [collapsed, setCollapsed] = useState(false)
   const [signingOut, setSigningOut] = useState(false)
   const [error, setError] = useState<{ cause: unknown }>()
   const menuOpen = menuLocation === location.key
-  const page = navigation.find(({ to }) => to === location.pathname)
-
-  if (session.status !== 'authenticated') return null
+  const areas = admin ? adminNavigation : userNavigation
+  const title = admin ? 'Administration' : 'Arbeitsplatz'
+  const page = areas.find(({ to }) => to === location.pathname)
+  const closeMenu = () => setMenuLocation(undefined)
+  const loadActivity = useCallback((signal: AbortSignal) => api.activity(admin ? 'global' : 'own', signal), [admin])
+  const { data: activity } = usePolling(loadActivity, 6000)
+  const user = session.status === 'authenticated' ? session.user : undefined
+  useEffect(() => { if (user) rememberWorkspace(user.id, admin) }, [user, admin])
+  if (!user) return null
 
   async function logout() {
     setSigningOut(true)
     setError(undefined)
-    try {
-      await signOut()
-    } catch (cause) {
-      setError({ cause })
-    } finally {
-      setSigningOut(false)
-    }
+    try { await signOut() } catch (cause) { setError({ cause }) } finally { setSigningOut(false) }
   }
 
-  return (
-    <div className="app-shell">
-      <aside className={menuOpen ? 'sidebar sidebar-open' : 'sidebar'} id="sidebar">
-        <Brand />
-        <nav aria-label="Hauptnavigation">
-          {navigation.map(({ to, label, icon: Icon }) => (
-            <NavLink key={to} to={to} end onClick={() => setMenuLocation(undefined)}>
-              <Icon size={18} aria-hidden />
-              {label}
-            </NavLink>
-          ))}
-        </nav>
-        <div className="sidebar-account">
-          <span className="avatar" aria-hidden>{session.user.email[0].toUpperCase()}</span>
-          <div className="account-details">
-            <span title={session.user.email}>{session.user.email}</span>
-            <small>{session.user.role === 'ADMIN' ? 'Administrator' : 'Benutzer'}</small>
-          </div>
-          <button className="button icon-button" type="button" title="Abmelden" aria-label="Abmelden"
-            disabled={signingOut} onClick={() => void logout()}>
-            <LogOut size={17} aria-hidden />
-          </button>
-        </div>
-      </aside>
+  const nav = <nav aria-label={admin ? 'Administration' : 'Arbeitsplatz'}>
+    {areas.map(({ to, label, icon: Icon }) => <NavLink key={to} to={to} end onClick={closeMenu} title={label} aria-label={label}>
+      <Icon size={19} aria-hidden /><span>{label}</span>
+    </NavLink>)}
+  </nav>
+  const switcher = user.role === 'ADMIN' && <Link className="workspace-switch" to={admin ? '/assistant' : '/admin'}
+    onClick={closeMenu} aria-label={admin ? 'Zum Arbeitsplatz wechseln' : 'Zur Administration wechseln'} title={admin ? 'Arbeitsplatz' : 'Administration'}>
+    <ArrowLeftRight size={17} aria-hidden /><span>{admin ? 'Zum Arbeitsplatz' : 'Zur Administration'}</span>
+  </Link>
+  const account = <div className="sidebar-account">
+    <span className="avatar" aria-hidden>{user.email[0].toUpperCase()}</span>
+    <div className="account-details"><span title={user.email}>{user.email}</span><small>{admin ? 'Administration' : 'Persönlich'}</small></div>
+    <button className="button icon-button" type="button" title="Abmelden" aria-label="Abmelden"
+      disabled={signingOut} onClick={() => void logout()}><LogOut size={18} aria-hidden /></button>
+  </div>
+  const workView = !admin && location.pathname === '/assistant'
 
-      <div className="main-column">
-        <header className="topbar">
-          <button className="button icon-button mobile-menu" type="button"
-            aria-label={menuOpen ? 'Menü schließen' : 'Menü öffnen'}
-            aria-controls="sidebar" aria-expanded={menuOpen}
-            onClick={() => setMenuLocation(menuOpen ? undefined : location.key)}>
-            {menuOpen ? <X size={20} aria-hidden /> : <Menu size={20} aria-hidden />}
-          </button>
-          <div className="topbar-title">{page?.label ?? 'AI Harness'}</div>
-          <ThemeToggle />
-        </header>
-        <main className="main-content" id="main">
-          {error && <ErrorState error={error.cause} retry={() => void logout()} />}
-          <Outlet />
-        </main>
-      </div>
+  return <div className={`app-shell ${admin ? 'admin-shell' : 'user-shell'} ${collapsed ? 'sidebar-collapsed' : ''} ${workView ? 'shell-chat' : ''}`}>
+    <a className="skip-link" href="#main">Zum Inhalt</a>
+    <aside className="sidebar">
+      <div className="sidebar-brand"><Brand /><button type="button" className="button icon-button collapse-sidebar"
+        aria-label={collapsed ? 'Navigation ausklappen' : 'Navigation einklappen'} onClick={() => setCollapsed(!collapsed)}>
+        <ChevronLeft size={17} aria-hidden /></button></div>
+      {nav}
+      <div className="sidebar-bottom">{switcher}{account}</div>
+    </aside>
+    <Drawer title={title} open={menuOpen} onClose={closeMenu}>{nav}{switcher}{account}</Drawer>
+    <div className="main-column">
+      <header className="topbar">
+        <button className="button icon-button mobile-menu" type="button" aria-label="Menü öffnen" aria-haspopup="dialog"
+          aria-expanded={menuOpen} onClick={() => setMenuLocation(location.key)}><Menu size={21} aria-hidden /></button>
+        <div className="topbar-title"><PanelsTopLeft size={16} aria-hidden /><span>{title}</span>{page && <span className="topbar-section">{page.label}</span>}</div>
+        {activity && <Link className="activity-link" to={admin ? '/admin/aufgaben' : '/aufgaben'}
+          aria-label={`${activity.active} aktiv, ${activity.waiting} wartend, ${activity.approval} zur Freigabe`}>
+          <Activity size={17} aria-hidden /><span>{activity.approval ? `${activity.approval} ${activity.approval === 1 ? 'Freigabe' : 'Freigaben'}` :
+            activity.active ? `${activity.active} aktiv` : activity.waiting ? `${activity.waiting} wartend` : 'Keine laufenden Aufgaben'}</span>
+        </Link>}
+        <ThemeToggle />
+      </header>
+      <main className={workView ? 'workspace-content chat-content' : 'workspace-content main-content'} id="main" tabIndex={-1}>
+        {error && <ErrorState error={error.cause} retry={() => void logout()} />}
+        <Outlet />
+      </main>
+      {!admin && <nav className="mobile-tabs" aria-label="Schnellnavigation">
+        {userNavigation.slice(0, 2).map(({ to, label, icon: Icon }) =>
+          <NavLink key={to} to={to}><Icon size={20} aria-hidden />{label}</NavLink>)}
+        <NavLink to="/einstellungen"><Settings size={20} aria-hidden />Konto</NavLink>
+      </nav>}
     </div>
-  )
+  </div>
 }

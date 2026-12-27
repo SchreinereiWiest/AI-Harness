@@ -9,7 +9,7 @@
     "start": "node dist/src/server.js",
     "lint": "oxlint src test",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test test/*.test.ts",
+    "test": "tsx --test --test-concurrency=1 test/*.test.ts",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:deploy": "node scripts/migrate.mjs",

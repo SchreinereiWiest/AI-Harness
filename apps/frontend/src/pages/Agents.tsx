@@ -15,7 +15,7 @@ export function AgentRuntime({ configure = false }: { configure?: boolean }) {
     try { await work(); refresh() } catch (cause) { setFailure({ cause }) } finally { setBusy(false) }
   }
   return <section className="panel node-panel">
-    <div className="section-title"><h2>Agent-Runtime</h2><Link to="/aufgaben?type=agents" className="text-link">Agent-Aufträge</Link></div>
+    <div className="section-title"><h2>Agent-Runtime</h2><Link to="/admin/aufgaben?type=agents" className="text-link">Agent-Aufträge</Link></div>
     {(failure || error) && <ErrorState error={failure?.cause ?? error?.cause} />}
     {agents?.length === 0 && <EmptyState title="Kein Agent verfügbar">Agent-Aufträge werden nach der Runtime-Freigabe angezeigt.</EmptyState>}
     {agents?.map((agent) => <div key={agent.id}>
@@ -49,7 +49,7 @@ export function Agents() {
       <Link to="/assistant?mode=agent" className="text-link">Agent im Assistant öffnen</Link></div>
     <AgentRuntime configure />
     {Boolean(sessions?.length) && <section className="panel node-panel"><h2>Eigene Sitzungen</h2>
-      <ul>{sessions?.map((session) => <li key={session.id}><Link to={'/aufgaben?type=agents&session=' + session.id}
+      <ul>{sessions?.map((session) => <li key={session.id}><Link to={'/admin/aufgaben?type=agents&session=' + session.id}
         className="text-link">{new Date(session.createdAt).toLocaleString('de-DE')} · {session.id.slice(0, 8)}</Link></li>)}</ul>
     </section>}
   </>

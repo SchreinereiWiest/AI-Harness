@@ -271,6 +271,8 @@ test('registry API serves several nodes, separates GPU failures, and restricts w
   }
   assert.equal((await write('/compute/nodes', input, user)).status, 403)
   assert.equal((await get('/compute/nodes/configuration', user)).status, 403)
+  assert.equal((await get('/compute/nodes', user)).status, 403)
+  assert.equal((await get('/models', user)).status, 403)
   assert.equal((await write('/compute/nodes', input, admin, 'POST', 'http://other.example.test')).status, 403)
   assert.equal((await write('/compute/nodes', { ...input, ollamaUrl: fixture.url('unapproved') }, admin)).status, 422)
   async function create(values: typeof input) {
@@ -286,12 +288,12 @@ test('registry API serves several nodes, separates GPU failures, and restricts w
   assert.equal((await write(`/compute/nodes/${primary.id}/check`, {}, user)).status, 403)
   assert.equal((await write(`/compute/nodes/${primary.id}/check`, {}, admin)).status, 202)
 
-  const current = await findStatus(primary.id, (node) => node.backendVersion !== null && node.gpus.length === 2, user)
+  const current = await findStatus(primary.id, (node) => node.backendVersion !== null && node.gpus.length === 2, admin)
   assert.equal(current.gpuState, 'available')
   assert.equal(current.ollama.state, 'reachable')
   assert.ok(!('ollamaUrl' in current) && !('telemetryUrl' in current))
-  await findStatus(secondary.id, (node) => node.ollama.state === 'reachable', user)
-  const unavailable = await findStatus(offline.id, (node) => node.ollama.state === 'unreachable', user)
+  await findStatus(secondary.id, (node) => node.ollama.state === 'reachable', admin)
+  const unavailable = await findStatus(offline.id, (node) => node.ollama.state === 'unreachable', admin)
   assert.equal(unavailable.backendVersion, null)
   assert.equal((await get('/health')).status, 200)
   assert.equal((await get('/ready')).status, 200)
@@ -299,7 +301,7 @@ test('registry API serves several nodes, separates GPU failures, and restricts w
   // Der zweite Poll der Inventare kann später fertig sein als die Versionsabfrage.
   let inventories: NodeModels[] = []
   for (let attempt = 0; attempt < 30; attempt++) {
-    inventories = await (await get('/models', user)).json() as NodeModels[]
+    inventories = await (await get('/models', admin)).json() as NodeModels[]
     if ([primary.id, secondary.id].every((id) =>
       inventories.find((list) => list.node.id === id)?.models.some((model) => model.loadState === 'loaded'))) break
     await wait(125)
@@ -312,7 +314,7 @@ test('registry API serves several nodes, separates GPU failures, and restricts w
   }
 
   fixture.setExporter(() => 'nvidia_smi_last_collect_success 0\nnvidia_smi_nvml_return_code 15')
-  const faulted = await findStatus(primary.id, (node) => node.gpuState === 'unavailable', user)
+  const faulted = await findStatus(primary.id, (node) => node.gpuState === 'unavailable', admin)
   assert.equal(faulted.telemetry.state, 'reachable')
   assert.equal(faulted.ollama.state, 'reachable')
   assert.ok(faulted.gpus.every((gpu) => gpu.stale))
@@ -320,7 +322,7 @@ test('registry API serves several nodes, separates GPU failures, and restricts w
 
   const saved = await write(`/compute/nodes/${primary.id}`, { ...input, enabled: false }, admin, 'PUT')
   assert.equal(saved.status, 200)
-  const disabled = await findStatus(primary.id, (node) => node.ollama.state === 'disabled', user)
+  const disabled = await findStatus(primary.id, (node) => node.ollama.state === 'disabled', admin)
   assert.equal(disabled.gpuState, 'disabled')
   assert.equal((await write(`/compute/nodes/${primary.id}/check`, {}, admin)).status, 409)
   const persisted = await db.computeNode.findUniqueOrThrow({ where: { id: primary.id } })

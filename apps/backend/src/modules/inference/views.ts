@@ -12,27 +12,43 @@ export const metadata = {
   agentStep: { select: { runId: true } },
 } as const
 
+function resourceWait(events: ReturnType<typeof timeline>, createdAt: number, queueEnd: number) {
+  const first = events[0]
+  if (!first || first.status !== 'QUEUED' || Date.parse(first.at) !== createdAt) return null
+  return events.reduce((total, event, index) => {
+    if (event.status !== 'WAITING_RESOURCES') return total
+    const start = Date.parse(event.at)
+    const next = index + 1 < events.length ? Date.parse(events[index + 1].at) : queueEnd
+    return total + Math.max(0, Math.min(next, queueEnd) - start)
+  }, 0)
+}
+
 export function view(row: Pick<InferenceRow, Exclude<keyof typeof metadata, 'agentStep'>> &
-  { agentStep?: { runId: string } | null }, userId: string): JobView {
+  { agentStep?: { runId: string } | null }, userId: string, technical = true): JobView {
   const provider = row.usage as Partial<JobUsage> | null
   const stop = row.finishedAt?.getTime() ?? Date.now()
   const started = row.startedAt?.getTime()
   const own = row.ownerId === userId
+  const events = timeline(row)
+  const queueEnd = started ?? stop
+  const created = row.createdAt.getTime()
+  const elapsed = (end: number, start: number) => end >= start ? end - start : null
   return {
     id: row.id, own, kind: row.kind, routing: row.routing, status: row.status,
     priority: row.interactive ? 'INTERACTIVE' : 'NORMAL',
-    model: { nodeId: row.requestedNodeId, name: row.modelName, digest: row.modelDigest },
-    assignedNodeId: row.nodeId, assignedNodeName: row.nodeName, assignedDigest: row.assignedDigest,
-    reason: row.reason, decision: row.decision, createdAt: row.createdAt.toISOString(),
+    model: { nodeId: technical ? row.requestedNodeId : '', name: row.modelName, digest: technical ? row.modelDigest : null },
+    assignedNodeId: technical ? row.nodeId : null, assignedNodeName: technical ? row.nodeName : null,
+    assignedDigest: technical ? row.assignedDigest : null,
+    reason: row.reason, decision: technical ? row.decision : null, createdAt: row.createdAt.toISOString(),
     startedAt: row.startedAt?.toISOString() ?? null, finishedAt: row.finishedAt?.toISOString() ?? null,
-    retryOfId: row.retryOfId, reservedMiB: row.reservedMiB, held: row.held,
+    retryOfId: row.retryOfId, reservedMiB: technical ? row.reservedMiB : null, held: technical && row.held,
     agentRunId: row.agentStep?.runId,
     canRetry: own && !row.agentStep && terminal(row.status) && Boolean(row.payloadUntil && row.payloadUntil.getTime() > Date.now()),
-    events: timeline(row),
+    events,
     usage: {
-      queueMs: (started ?? stop) - row.createdAt.getTime(),
-      runtimeMs: started === undefined ? null : stop - started,
-      ttftMs: started === undefined || !row.firstOutputAt ? null : row.firstOutputAt.getTime() - started,
+      queueMs: elapsed(queueEnd, created), resourceWaitMs: queueEnd >= created ? resourceWait(events, created, queueEnd) : null,
+      runtimeMs: started === undefined ? null : elapsed(stop, started),
+      ttftMs: started === undefined || !row.firstOutputAt ? null : elapsed(row.firstOutputAt.getTime(), started),
       providerMs: provider?.providerMs ?? null, loadMs: provider?.loadMs ?? null,
       promptTokens: provider?.promptTokens ?? null, outputTokens: provider?.outputTokens ?? null,
       promptPerSecond: provider?.promptPerSecond ?? null, outputPerSecond: provider?.outputPerSecond ?? null,

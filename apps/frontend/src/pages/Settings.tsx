@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { api } from '../api'
 import { useAuth } from '../auth/context'
 import { ErrorState, LoadingState } from '../components/States'
+import { ThemeToggle } from '../components/Theme'
 
 function AdminAccess() {
   const [state, setState] = useState<{ status: 'ok' } | { status: 'error'; error: unknown }>()
@@ -31,13 +32,13 @@ function AdminAccess() {
   )
 }
 
-export function Settings() {
+export function Settings({ admin = false }: { admin?: boolean }) {
   const { session } = useAuth()
   if (session.status !== 'authenticated') return null
 
   return (
     <>
-      <div className="page-heading"><h1>Einstellungen</h1></div>
+      <div className="page-heading"><h1>{admin ? 'Systemeinstellungen' : 'Einstellungen'}</h1></div>
       <section className="panel settings-panel">
         <h2>Konto</h2>
         <dl>
@@ -45,7 +46,7 @@ export function Settings() {
           <div><dt>Rolle</dt><dd>{session.user.role === 'ADMIN' ? 'Administrator' : 'Benutzer'}</dd></div>
         </dl>
       </section>
-      {session.user.role === 'ADMIN' && <AdminAccess />}
+      {admin ? <AdminAccess /> : <section className="panel settings-panel section-title"><h2>Darstellung</h2><ThemeToggle /></section>}
     </>
   )
 }

@@ -49,6 +49,13 @@ export function createJobStore(db: Database, config: InferenceConfig) {
     }
   }
 
+  async function retainedRequest(tx: Transaction, row: Row) {
+    if (row.kind !== 'CHAT' || !row.request || !await tx.conversationTurn.findUnique({ where: { jobId: row.id }, select: { id: true } })) return undefined
+    const input = parseScheduledInference(row.request)
+    if (input.kind !== 'CHAT' || 'agent' in input) return undefined
+    return json({ ...input, messages: input.messages.slice(-1) })
+  }
+
   async function recover(tx: Transaction, now: Date) {
     const expired = await tx.inferenceJob.findMany({
       where: { OR: [
@@ -60,7 +67,8 @@ export function createJobStore(db: Database, config: InferenceConfig) {
       const wasRunning = running.some((status) => status === row.status)
       await tx.inferenceJob.updateMany({
         where: { id: row.id, status: row.status, ...(wasRunning ? { leaseUntil: { lte: now } } : {}) },
-        data: finalFields(row, wasRunning ? 'INTERRUPTED' : 'FAILED', wasRunning ? 'LEASE_EXPIRED' : 'QUEUE_TIMEOUT', now, wasRunning),
+        data: { ...finalFields(row, wasRunning ? 'INTERRUPTED' : 'FAILED', wasRunning ? 'LEASE_EXPIRED' : 'QUEUE_TIMEOUT', now, wasRunning),
+          request: await retainedRequest(tx, row) },
       })
     }
     await tx.inferenceJob.updateMany({
@@ -94,6 +102,10 @@ export function createJobStore(db: Database, config: InferenceConfig) {
   return {
     enqueue(ownerId: string, key: string, input: InferenceRequest, retryOfId?: string) {
       return locked((tx) => enqueue(tx, ownerId, key, input, retryOfId))
+    },
+    async enqueueIn(tx: Transaction, ownerId: string, key: string, input: InferenceRequest, retryOfId?: string) {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(684215901)`
+      return enqueue(tx, ownerId, key, input, retryOfId)
     },
     async enqueueAgent(tx: Transaction, ownerId: string, key: string, input: Extract<ScheduledInference, { agent: true }>) {
       // Kind und Step werden in derselben Transaktion registriert. Die M2-Sperre bleibt zuständig.
@@ -175,7 +187,7 @@ export function createJobStore(db: Database, config: InferenceConfig) {
         const cancelled = row.status === 'CANCEL_REQUESTED'
         await tx.inferenceJob.update({ where: { id }, data: {
           ...finalFields(row, cancelled ? 'CANCELLED' : result.status, cancelled ? 'CANCELLED_BY_USER' : result.reason, now, result.held),
-          text: result.text ?? row.text, firstOutputAt: result.firstOutputAt ?? row.firstOutputAt,
+          request: await retainedRequest(tx, row), text: result.text ?? row.text, firstOutputAt: result.firstOutputAt ?? row.firstOutputAt,
           embeddings: !cancelled && result.embeddings ? json(result.embeddings) : undefined,
           toolCalls: !cancelled && result.toolCalls ? json(result.toolCalls) : undefined,
           usage: result.usage ? json(result.usage) : undefined,
@@ -190,7 +202,7 @@ export function createJobStore(db: Database, config: InferenceConfig) {
         const now = new Date()
         return tx.inferenceJob.update({ where: { id }, data: row.status === 'RUNNING'
           ? transition(row, 'CANCEL_REQUESTED', 'CANCELLED_BY_USER', now)
-          : finalFields(row, 'CANCELLED', 'CANCELLED_BY_USER', now) })
+          : { ...finalFields(row, 'CANCELLED', 'CANCELLED_BY_USER', now), request: await retainedRequest(tx, row) } })
       })
     },
     async erase(id: string, userId: string) {

@@ -3,6 +3,16 @@ import type { ReactNode } from 'react'
 import { ApiError } from '../api'
 
 const errorMessages: Record<string, string> = {
+  CONVERSATION_NOT_FOUND: 'Dieser Chat ist für dein Konto nicht verfügbar.',
+  CHAT_RATE_LIMIT: 'Zu viele Chat-Aktionen. Versuche es in einer Minute erneut.',
+  CHAT_BUSY: 'In diesem Chat läuft bereits eine Aufgabe. Warte auf den Abschluss oder brich sie ab.',
+  CHAT_ARCHIVED: 'Stelle den Chat wieder her, um ihn fortzusetzen.',
+  CHAT_ACTION_UNAVAILABLE: 'Dieser Aufruf ist für die gewählte Nachricht gerade nicht verfügbar.',
+  CHAT_MODEL_UNAVAILABLE: 'Für den Schnellmodus ist derzeit kein Modell freigegeben.',
+  CHAT_MESSAGE_TOO_LONG: 'Die Nachricht überschreitet das Limit des gewählten Modus.',
+  INVALID_CHAT_INPUT: 'Prüfe die Chat-Eingabe und ihre Länge.',
+  INVALID_TASK_FILTER: 'Ein Auftragsfilter ist ungültig.',
+  FORBIDDEN: 'Dein Konto hat keinen Zugriff auf diese Ansicht.',
   AGENT_UNAVAILABLE: 'Agent-Runtime und Modell-Gateway sind noch nicht freigegeben.',
   AGENT_NOT_FOUND: 'Dieser Agent-Auftrag ist für dein Konto nicht verfügbar.',
   AGENT_QUEUE_FULL: 'Die Sitzung ist belegt oder die Agent-Warteschlange ist voll.',
