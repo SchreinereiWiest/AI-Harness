@@ -225,6 +225,9 @@ class ModelGateway:
                         size += len(line)
                         if size > 512 * 1024:
                             raise Refusal(502, "body_limit")
+                        if line.rstrip(b"\r\n") == b": keepalive":
+                            await out.write(b": keepalive\n\n")
+                            continue
                         if not line.startswith(b"data:"):
                             continue
                         value = line[5:].strip()

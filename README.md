@@ -225,7 +225,7 @@ https://compute.example.test:8443 {
       flush_interval 100ms
       transport http {
         dial_timeout 4s
-        response_header_timeout 30s
+        response_header_timeout 65s
         read_timeout 3m
       }
     }
@@ -237,15 +237,40 @@ https://compute.example.test:8443 {
 
 Für den Egress- und Zertifikatstest im Worker eignet sich `openssl s_client -connect compute.example.test:8443 -servername compute.example.test -CAfile /run/ca/compute.pem -verify_return_error -brief </dev/null`.
 
-Die Verbindung, die Leseinaktivität und die gesamte Joblaufzeit haben getrennte Fristen. Die Voreinstellungen sind vier Sekunden, 30 Sekunden und drei Minuten. Für absichtlich lange Inferenz werden die Backend- und Caddy-Fristen gemeinsam abgestimmt. Traefik leitet Same-Origin-SSE über die bestehende API-Route weiter. Der API-Stream sendet Keepalives und verbindet sich regelmäßig neu. Bei zusätzlichen Middleware-Regeln bleibt die Inferenzroute für inkrementelle Übertragung geeignet. [Caddy Reverse Proxy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy) · [Ollama Chat](https://docs.ollama.com/api/chat) · [Ollama Embeddings](https://docs.ollama.com/api/embed)
+Verbindung, Antwortbeginn, Leseinaktivität und Inferenz-Gesamtlaufzeit haben getrennte Fristen. `INFERENCE_CONNECT_MS` begrenzt DNS, TCP und TLS auf standardmäßig 4 Sekunden. `INFERENCE_HEADER_MS` lässt standardmäßig 60 Sekunden für den Antwortbeginn einschließlich Modellladen zu. Für Embeddings kann diese Phase bereits die gesamte Berechnung umfassen. `INFERENCE_IDLE_MS` begrenzt Pausen nach Antwortbeginn auf 30 Sekunden und `INFERENCE_TOTAL_MS` den gesamten Provider-Aufruf auf drei Minuten. Queue und Modellwechsel fallen unter `INFERENCE_QUEUE_MS` mit standardmäßig drei Minuten. Caddy- und Traefik-Fristen müssen zu den Budgets passen. Der API-Stream sendet Keepalives und liefert bei Wiederverbindung einen Snapshot mit der aktuellen Historie. [Caddy Reverse Proxy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy) · [Ollama Chat](https://docs.ollama.com/api/chat) · [Ollama Embeddings](https://docs.ollama.com/api/embed)
 
 Kubernetes verwendet dasselbe Backend-Produktionsimage im [Worker-Deployment](infrastructure/kubernetes/worker.yaml). Die Worker-Rolle lässt sich auch als `node dist/src/modules/inference/worker-main.js` ausführen. API und Worker betreiben je einen begrenzten M1-Monitor. Der Worker verwendet seinen eigenen frischen Cache für die Admission. PostgreSQL koordiniert Claims, Leases und Reservierungen zwischen allen Workern.
 
 Ein Abbruch oder Lease-Verlust nach möglichem Dispatch kann Provider-Last hinterlassen. Die betreffende Node bleibt dann blockiert. Ein Administrator setzt sie auf Wartung, bestätigt am Provider das Ende der Ausführung und gibt die Reservierung in Integrationen nach einem Telemetriecheck frei. Benachbarte Jobs werden nicht automatisch neu ausgelöst. Die API bleibt bei fehlendem Worker und unerreichbaren Nodes verfügbar.
 
+### Automatische Modellwechsel
+
+Für den Standardmodus `UNMANAGED` gilt die normale Provider-Residency. `BOUNDED_TTL` setzt bei jedem Harness-Chat und Embedding, einschließlich Hermes-Modellaufrufen, ein serverseitiges `keep_alive` von 3 bis 30 Sekunden. Ollama startet die Frist, sobald die letzte Verwendung des Runners endet. Die bestehenden POST-Pfade und ihre Authentifizierung reichen dafür aus. Bei Ollama 0.40.3 übergeben beide Handler diese Frist an den Scheduler. Die Laufzeit zählt aktive Runner-Referenzen und entlädt nach dem Leerlauf. Andere Clients können den Runner während ihrer Verwendung weiter benötigen und seine Ablauffrist beeinflussen. [Ollama-Handler v0.40.3](https://github.com/ollama/ollama/blob/v0.40.3/server/routes.go) · [Ollama-Scheduler v0.40.3](https://github.com/ollama/ollama/blob/v0.40.3/server/sched.go)
+
+Der Betreiber ergänzt den bestehenden `inference`-Eintrag in `COMPUTE_TARGETS` auf API und Worker. `inventoryUrl` verweist auf den separat freigegebenen M1-Eintrag desselben Ollama-Prozesses. `version` muss der vorab geprüften Antwort von `/api/version` entsprechen. Für einen Ollama-Prozess gibt es genau eine Node-Registrierung. Verwende uncached `/api/ps`- und GPU-Endpunkte mit synchronisierten Uhren. Der Worker liest diese Daten für verwaltete Nodes in kurzen Abständen und wartet bei veralteten Messungen.
+
+```json
+{
+  "service": "inference",
+  "url": "https://compute.example.test:8443",
+  "addresses": ["192.0.2.10"],
+  "tokenEnv": "COMPUTE_SECRET_INFERENCE",
+  "ollamaResidency": {
+    "inventoryUrl": "https://compute.example.test/ollama",
+    "version": "0.40.3"
+  }
+}
+```
+
+In **Integrationen** aktiviert der Administrator die begrenzte Ollama-Verweildauer. Im Node-API-Objekt entspricht das `inference.residency: {"mode":"BOUNDED_TTL","keepAliveSeconds":10,"modelSlots":1}`. `modelSlots` entspricht `OLLAMA_MAX_LOADED_MODELS`. Die Inferenz-Slots zählen parallele Harness-Aufträge. Verwaltete Nodes lassen parallele Aufträge für dasselbe bereits passend geladene Modell zu, sofern die freigegebenen Slots und Reserven ausreichen. Modellrichtlinien sollten den bestätigten Digest, den gemessenen Kaltbedarf und bei Bedarf den gemessenen zusätzlichen Warmbedarf enthalten.
+
+Der Scheduler bevorzugt ein bereits passendes Modell unter regulär verfügbaren Routen. Wenn kein erlaubtes Deployment direkt passt, kann ein wartender Job den Wechsel auf genau einer Node vormerken. Die bestehende PostgreSQL-Koordination verhindert dort, dass nachrückende Jobs die Residency verlängern. Andere Nodes bleiben disponierbar. Der Worker reserviert erst nach neuen kompatiblen Inventar- und GPU-Daten nach der Vormerkung und dem letzten beendeten Job. Sobald `/api/ps` die Entladung meldet, muss zudem eine danach erhobene GPU-Messung vorliegen. Die gemessene Kapazität muss den Kalt- oder Warmbedarf einschließlich Reserve und bestehender Claims tragen. Eine überfällige Freigabe beendet die Vormerkung nach Ablauf der konfigurierten Residency plus acht Sekunden ohne aktiven Harness-Claim. Jobs können innerhalb der Queue-Frist auf reguläre Kapazität oder eine zulässige Alternative warten. Eine fremde Last oder ein Runner mit langer Verweildauer kann die Node weiter belegen.
+
+Der Aufgabenverlauf zeigt den Wechselwunsch, das Warten auf Freigabe oder Messwerte, beobachtete Entladung, Routing und den Start des Ladepfads. `usage.loadMs` und `usage.ttftMs` stammen aus der Provider-Antwort bzw. der gemessenen ersten sichtbaren Ausgabe. `QUEUE_TIMEOUT` beendet einen rein wartenden Job ohne Node-Zuweisung. Bei einem bereits möglicherweise gesendeten, abgebrochenen oder uneindeutigen Provider-Aufruf gilt weiterhin der Betriebsabgleich für gehaltene Reservierungen.
+
 ### Abnahme mit Testdaten
 
-`pnpm test` deckt Mock-Provider und Protokollregeln ab. Mit `TEST_DATABASE_URL` für eine separate migrierte PostgreSQL-Instanz laufen zusätzlich Claims, Reservierungen, Ownership, SSE, Abbruch und Retention. Die manuelle Live-Abnahme erfolgt durch den Betreiber nach der gesicherten Node-Freigabe und mit nicht vertraulichen Testeingaben. Im Assistant einen Chat streamen, einen zweiten Auftrag einreihen und einen wartenden Auftrag abbrechen. Ein freigegebenes Embedding-Modell anschließend mit einem kurzen Text prüfen. Dazu Zuordnung, Timing und GPU-Telemetrie neben dem Auftrag kontrollieren.
+`pnpm test` deckt Mock-Provider und Protokollregeln ab. Mit `TEST_DATABASE_URL` für eine separate migrierte PostgreSQL-Instanz laufen zusätzlich Claims, Modellwechsel, Reservierungen, Ownership, SSE, Abbruch und Retention. Für die Betreiberabnahme in einer freigegebenen Single-GPU-Umgebung einen direkten Chat mit A, unmittelbar danach Hermes mit B und erneut A ausführen. Anschließend A wiederholen, solange es warm ist. Wartezeit, Ladezeit, TTFT, `/api/ps`, VRAM und Claims anhand der technischen Auftragsdaten abgleichen. Auch den Abbruch eines wartenden Auftrags, ein Embedding und gegebenenfalls parallele CPU-Speech-Ausführung mit synthetischen Testdaten prüfen. [Installations- und Rollback-Reihenfolge](docs/kubernetes.md)
 
 ## M3 – Agent Orchestration
 
@@ -265,6 +290,8 @@ API und Worker erhalten dieselbe `COMPUTE_TARGETS`-Freigabe, dieselbe interne CA
 
 `AGENT_RUNTIME` ist ein JSON-Objekt. Die folgenden Werte sind synthetische Platzhalter. `runtimeModel` identifiziert die Hermes-Discovery. `alias` bezeichnet das Modell aus Sicht des Hermes-Providers. `model` verweist auf den registrierten M2-Node und dessen bestätigten Modell-Digest. Dessen Richtlinie benötigt `agent: true`, `kinds: ["CHAT"]`, den Digest und einen gemessenen `memoryMiB`-Wert. `agentTools: true` setzt einen erfolgreichen Tool-Contract-Test dieses Modells voraus. Das direkt bedienbare M2-Chatlimit bleibt bei 32.768. Service-Kontext, tatsächliche Eingabebytes und das Ausgabelimit werden separat begrenzt.
 
+`timeoutMs` beginnt beim Einreihen des Agent-Runs und umfasst Dispatch, alle Modellaufrufe und Tools. `callbackMs` begrenzt einen Modellaufruf einschließlich seines M2-Wartens und gilt auch bei Callback-Reconnects. Der Standard ist 150 Sekunden, begrenzt auf das Gesamtbudget minus fünf Sekunden. Für einen konkreten Aufruf reserviert M2 mindestens fünf Sekunden seines verbleibenden Callback-Budgets für mögliche Ausführung. Das Callback endet spätestens drei Sekunden vor der Parent-Deadline. Ein bekannter M2-Queue-Timeout endet beim Parent als `AGENT_MODEL_QUEUE_TIMEOUT`; ein abgelaufenes Ausführungsbudget wird separat ausgewiesen. Nach einem Parent-Abbruch widerruft der Harness den Zugriff auf weitere Callbacks und beendet offene Kindaufträge im selben DB-Schritt. Eine möglicherweise laufende Inferenz behält ihren Claim bis zur sicheren Reconciliation.
+
 ~~~json
 {
   "url": "https://runtime.example.test:8443",
@@ -275,6 +302,7 @@ API und Worker erhalten dieselbe `COMPUTE_TARGETS`-Freigabe, dieselbe interne CA
   "context": 65536,
   "output": 256,
   "timeoutMs": 180000,
+  "callbackMs": 150000,
   "modelCalls": 6,
   "toolCalls": 2,
   "tools": ["demo_status","demo_draft"],
@@ -291,7 +319,7 @@ Der getestete native Hermes-Vertrag umfasst `GET /v1/models`, `GET /v1/capabilit
 Der deployte Hermes-Pin muss pro Run einen isolierten Provider-Client oder eine belegbar gebundene Bridge erlauben. Statische Custom-Provider-Header belegen diese Zuordnung allein nicht. Der schmale Node-Adapter übernimmt beim Submit `Idempotency-Key` als Harness-Run-ID und `X-Harness-Delegation` als kurzlebigen Wert. Er bindet beide an diese Ausführung, entfernt sie vor dem nativen API-Aufruf, speichert sie weder in Prompt noch Logs und leitet sie ausschließlich an das konfigurierte Gateway weiter. Der Adapter muss bei jeder Modellanfrage einen stabilen, aufrufbezogenen `Idempotency-Key` verwenden. Bei mehrdeutiger Zuordnung lehnt er den Aufruf ab. Für einen erfolgreich verifizierten Pin meldet er in den Capabilities zusätzlich:
 
 ~~~json
-{"harness_bridge":{"contract":"run-bound-v1","pin":"operator-approved-runtime-pin","model_gateway_only":true,"effective_tools":["demo_status","demo_draft"],"autonomous_jobs":false}}
+{"harness_bridge":{"contract":"run-bound-v1","pin":"operator-approved-runtime-pin","model_gateway_only":true,"effective_tools":["demo_status","demo_draft"],"autonomous_jobs":false,"run_timeout_seconds":180}}
 ~~~
 
 Dieses Feld setzt eine tatsächlich geprüfte Betriebsgrenze voraus. Der Harness startet ohne diese Zusicherung keine Runs. Der Node-Adapter darf sie insbesondere erst melden, wenn direkter Ollama-Zugriff, Cloud-Fallbacks und weitere Tool-/Modellpfade unterbunden sind. Ein dauerhaft gemeinsam genutztes Header-Set genügt dafür nicht. Direkte Open-WebUI-Last bleibt außerhalb der Harness-Scheduler-Kontrolle.

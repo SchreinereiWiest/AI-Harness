@@ -23,6 +23,7 @@ export interface AgentStepView {
   name: string
   state: string
   jobId: string | null
+  reason?: string | null
   approval?: { state: string; expiresAt: string }
   arguments?: unknown
   result?: unknown

@@ -66,13 +66,18 @@ export async function nodeStatuses(db: Database, snapshots: Snapshot[]): Promise
     orderBy: [{ startedAt: 'desc' }, { id: 'asc' }], distinct: ['nodeId'],
     select: { nodeId: true, decision: true },
   })
+  const switches = await db.inferenceModelSwitch.findMany({
+    where: { job: { status: { in: [...queued] }, waitingUntil: { gt: new Date() } } },
+    select: { nodeId: true, nodeVersion: true },
+  })
   return snapshots.map((snapshot) => {
     const { node, status } = snapshot
     const related = jobs.filter((job) => job.nodeId === node.id)
     const active = related.filter((job) => running.some((state) => state === job.status)).length
     const held = related.some((job) => job.held)
+    const switching = switches.some((value) => value.nodeId === node.id && value.nodeVersion.getTime() === node.updatedAt.getTime())
     const reason = held ? 'NODE_HELD' : nodeBlockReason(snapshot) ??
-      (active >= node.inferenceSlots ? 'CAPACITY_EXHAUSTED' : null)
+      (switching ? 'MODEL_SWITCH_RESERVED' : active >= node.inferenceSlots ? 'CAPACITY_EXHAUSTED' : null)
     return {
       id: node.id, name: node.name, enabled: node.inferenceEnabled, drain: node.inferenceDrain,
       slots: node.inferenceSlots, running: active, held, reason, admissible: reason === null,

@@ -16,7 +16,9 @@ export function createWorker(store: JobStore, compute: ComputeModule, provider: 
   let nextPoll = 0
 
   async function execute(claim: NonNullable<Awaited<ReturnType<JobStore['claim']>>>, controller: AbortController) {
-    const { job, input, url } = claim
+    const { job, input, url, keepAliveSeconds } = claim
+    const deadline = job.runUntil && AbortSignal.timeout(Math.max(0, job.runUntil.getTime() - Date.now()))
+    const signal = deadline ? AbortSignal.any([controller.signal, deadline]) : controller.signal
     let text = ''
     let firstOutputAt: Date | undefined
     let lastSaved = 0
@@ -31,7 +33,15 @@ export function createWorker(store: JobStore, compute: ComputeModule, provider: 
 
     try {
       if (!provider.capabilities.includes(input.kind)) throw new RemoteFailure('blocked')
-      const result = await provider.execute(url, job.modelName, input, controller.signal, {
+      if (keepAliveSeconds !== undefined && provider.residency !== 'BOUNDED_TTL') {
+        await store.complete(job.id, identity, { status: 'FAILED', reason: 'RESIDENCY_UNSUPPORTED', held: false })
+        return
+      }
+      if (job.runUntil && job.runUntil.getTime() <= Date.now()) {
+        await store.complete(job.id, identity, { status: 'FAILED', reason: 'AGENT_CALLBACK_TIMEOUT', held: false })
+        return
+      }
+      const result = await provider.execute(url, job.modelName, input, signal, {
         dispatched: () => { dispatched = true },
         async delta(content) {
           text += content
@@ -41,22 +51,26 @@ export function createWorker(store: JobStore, compute: ComputeModule, provider: 
             lastSaved = now
             if (!await store.progress(job.id, identity, text, firstOutputAt)) controller.abort()
           }
-          controller.signal.throwIfAborted()
+          signal.throwIfAborted()
         },
-      })
+      }, { keepAliveSeconds })
       const empty = input.kind === 'CHAT' && !result.text?.trim() && !result.toolCalls?.length
+      const callbackExpired = Boolean(job.runUntil && job.runUntil.getTime() <= Date.now())
       await store.complete(job.id, identity, {
-        status: empty ? 'FAILED' : 'SUCCEEDED', reason: empty ? 'EMPTY_RESPONSE' : null,
+        status: empty || callbackExpired ? 'FAILED' : 'SUCCEEDED',
+        reason: callbackExpired ? 'AGENT_CALLBACK_TIMEOUT' : empty ? 'EMPTY_RESPONSE' : null,
         held: false, text: result.text, embeddings: result.embeddings, toolCalls: result.toolCalls,
         usage: result.usage, firstOutputAt,
       })
     } catch (error) {
       const state = failureState(error)
       const interrupted = controller.signal.aborted
+      const timeoutPhase = error instanceof RemoteFailure && error.phase
       // Ein abgebrochener HTTP-Stream belegt keine Beendigung des Provider-Jobs.
       await store.complete(job.id, identity, {
         status: interrupted ? 'INTERRUPTED' : 'FAILED',
-        reason: interrupted ? 'WORKER_INTERRUPTED' : `PROVIDER_${state.toUpperCase()}`,
+        reason: interrupted ? 'WORKER_INTERRUPTED' : deadline?.aborted ? 'AGENT_CALLBACK_TIMEOUT' :
+          timeoutPhase ? `PROVIDER_${timeoutPhase.toUpperCase()}_TIMEOUT` : `PROVIDER_${state.toUpperCase()}`,
         held: dispatched && state !== 'unauthorized', text: text || undefined, firstOutputAt,
       }).catch(() => log('error', 'inference_completion_failed'))
     } finally {
@@ -68,7 +82,7 @@ export function createWorker(store: JobStore, compute: ComputeModule, provider: 
   function pump() {
     if (stopping || tick || Date.now() < nextPoll || active.size >= config.INFERENCE_WORKER_SLOTS) return
     tick = (async () => {
-      const current = await snapshots(compute)
+      const current = await snapshots(compute, true)
       while (!stopping && active.size < config.INFERENCE_WORKER_SLOTS) {
         const claim = await store.claim(identity, current)
         if (!claim) return

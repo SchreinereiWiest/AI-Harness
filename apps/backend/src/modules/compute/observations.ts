@@ -6,11 +6,12 @@ export interface Observation<T> {
   state: ServiceState
   checkedAt: number | null
   successfulAt: number | null
+  sampledFrom: number | null
   value: T | null
 }
 
 export function observation<T>(): Observation<T> {
-  return { state: 'pending', checkedAt: null, successfulAt: null, value: null }
+  return { state: 'pending', checkedAt: null, successfulAt: null, sampledFrom: null, value: null }
 }
 
 export function failObservation<T>(entry: Observation<T>, state: ServiceState) {
@@ -19,11 +20,13 @@ export function failObservation<T>(entry: Observation<T>, state: ServiceState) {
 }
 
 export async function collect<T>(entry: Observation<T>, operation: () => Promise<T>, signal: AbortSignal) {
+  const sampledFrom = Date.now()
   try {
     const value = await operation()
     if (!signal.aborted) {
       entry.value = value
       entry.state = 'reachable'
+      entry.sampledFrom = sampledFrom
       entry.checkedAt = entry.successfulAt = Date.now()
     }
     return true

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
@@ -9,7 +10,7 @@ import type { InferenceRequest } from '@ai-harness/shared'
 import { createHermes, readHermesEvents, type Hermes } from '../src/adapters/compute/hermes.js'
 import { createTargetPolicy } from '../src/adapters/compute/policy.js'
 import { createTargetClient, type TargetClient } from '../src/adapters/compute/transport.js'
-import { readChat } from '../src/adapters/compute/inference.js'
+import { createOllamaInference, readChat } from '../src/adapters/compute/inference.js'
 import { createDatabase } from '../src/db/client.js'
 import { createAuth } from '../src/modules/auth/router.js'
 import { createAuthRepository } from '../src/modules/auth/repository.js'
@@ -20,12 +21,37 @@ import { approveTool, createAgentGateway } from '../src/modules/agents/gateway.j
 import { createAgentStore, runDetails, view } from '../src/modules/agents/store.js'
 import { createAgentWorker, handshake } from '../src/modules/agents/worker.js'
 import { createAgentsRouter } from '../src/modules/agents/router.js'
-import { createJobStore } from '../src/modules/inference/store.js'
+import { createJobStore, timeline } from '../src/modules/inference/store.js'
 import { readInferenceConfig, parseInferenceRequest } from '../src/modules/inference/validation.js'
-import type { Snapshot } from '../src/modules/inference/routing.js'
+import { routeJob, type Snapshot } from '../src/modules/inference/routing.js'
 
 async function* bytes(...pieces: string[]) {
   for (const piece of pieces) yield Buffer.from(piece)
+}
+
+async function claimFromProcess(worker: string, snapshot: Snapshot) {
+  const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+    import { readFileSync } from 'node:fs'
+    import { createDatabase } from './src/db/client.ts'
+    import { createJobStore } from './src/modules/inference/store.ts'
+    import { readInferenceConfig } from './src/modules/inference/validation.ts'
+    const snapshot = JSON.parse(readFileSync(0, 'utf8'))
+    snapshot.node.updatedAt = new Date(snapshot.node.updatedAt)
+    const db = createDatabase(process.env.TEST_DATABASE_URL)
+    try {
+      const claim = await createJobStore(db, readInferenceConfig()).claim(process.argv[1], [snapshot])
+      process.stdout.write(JSON.stringify(claim?.job.id ?? null))
+    } finally {
+      await db.$disconnect()
+    }
+  `, worker], { cwd: new URL('../', import.meta.url), stdio: ['pipe', 'pipe', 'ignore'] })
+  child.stdin.end(JSON.stringify(snapshot))
+  const closed = once(child, 'close')
+  let output = ''
+  for await (const chunk of child.stdout) output += chunk.toString()
+  const [code] = await closed
+  assert.equal(code, 0)
+  return JSON.parse(output) as string | null
 }
 
 const host = '192.0.2.10'
@@ -117,21 +143,28 @@ test('owned runs, recovery, cancellation, M2 callbacks and approval share durabl
 }, async (t) => {
   assert.ok(testDatabase)
   const db = createDatabase(testDatabase)
+  const secondDb = createDatabase(testDatabase)
   const password = 'Synthetic-password-fixture-73'
   const passwordHash = await hashPassword(password)
   const owner = await db.user.create({ data: { email: randomUUID() + '@example.test', passwordHash } })
   const stranger = await db.user.create({ data: { email: randomUUID() + '@example.test', passwordHash } })
+  const directModel = { name: 'direct:fixture', digest: 'direct-digest' }
   const node = await db.computeNode.create({ data: { id: config.model.nodeId, name: 'Fixture Agent GPU',
     enabled: true, inferenceEnabled: true, inferenceUrl: 'https://ollama.example.test',
     ollamaUrl: 'http://192.0.2.11:11435', telemetryUrl: 'http://192.0.2.11:9836',
-    inferenceModels: [{ name: config.model.name, digest: config.model.digest, kinds: ['CHAT'],
-      maxContext: 65536, memoryMiB: 1024, agent: true, agentTools: true }],
+    inferenceResidency: { mode: 'BOUNDED_TTL', keepAliveSeconds: 10, modelSlots: 1 },
+    inferenceModels: [
+      { ...directModel, kinds: ['CHAT'], maxContext: 4096, memoryMiB: 6000, residentMiB: 256 },
+      { name: config.model.name, digest: config.model.digest, kinds: ['CHAT'],
+        maxContext: 65536, memoryMiB: 6000, residentMiB: 256, agent: true, agentTools: true },
+    ],
   } })
   const store = createAgentStore(db, config, 1)
   await store.definition()
   await db.agentDefinition.update({ where: { id: 'hermes' }, data: { enabled: true, state: 'reachable',
     healthSignature: config.signature, checkedAt: new Date() } })
   const jobs = createJobStore(db, readInferenceConfig())
+  const secondWorker = createJobStore(secondDb, readInferenceConfig())
   let submits = 0
   let complete = false
   const runtime: Hermes = {
@@ -162,6 +195,7 @@ test('owned runs, recovery, cancellation, M2 callbacks and approval share durabl
     await db.user.deleteMany({ where: { id: { in: [owner.id, stranger.id] } } })
     await db.computeNode.delete({ where: { id: node.id } })
     await db.$disconnect()
+    await secondDb.$disconnect()
   })
   const base = 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/gateway'
   const key = randomUUID()
@@ -186,14 +220,67 @@ test('owned runs, recovery, cancellation, M2 callbacks and approval share durabl
   const actor = first.session.ownerId
   assert.equal(await db.inferenceJob.count({ where: { ownerId: { in: [owner.id, stranger.id] } } }), 0)
 
-  function request(path: string, value: object, idem: string, proof = delegation(config, first.id, actor, first.deadline)) {
+  function request(path: string, value: object, idem: string, proof = delegation(config, first.id, actor, first.deadline),
+    parent = first.id) {
     return fetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json',
-      Authorization: 'Bearer ' + config.gatewayToken, 'X-Harness-Run': first.id,
+      Authorization: 'Bearer ' + config.gatewayToken, 'X-Harness-Run': parent,
       'X-Harness-Delegation': proof, 'Idempotency-Key': idem }, body: JSON.stringify(value) })
   }
   const modelInput = { model: config.alias, messages: [{ role: 'user', content: 'Fixture' }], max_tokens: 128,
     tools: [{ type: 'function', function: { name: 'demo_draft' } }] }
   assert.equal((await request('/v1/chat/completions', modelInput, 'call-a', 'x'.repeat(64))).status, 403)
+  assert.equal((await request('/v1/chat/completions', { ...modelInput, keep_alive: -1 }, 'inject-residency')).status, 400)
+
+  const reachable = { state: 'reachable', stale: false }
+  const direct: InferenceRequest = { kind: 'CHAT', routing: 'MANUAL', model: { ...directModel, nodeId: node.id }, contextTokens: 1024,
+    outputTokens: 64, messages: [{ role: 'user', content: 'Direct fixture' }] }
+  let resident: { name: string; seconds: number; context: number } | null = null
+  const wire: TargetClient['infer'] = async (_url, endpoint, payload, _signal, budget, consume, dispatched) => {
+    assert.equal(endpoint, 'chat')
+    assert.equal(budget.header, 60000)
+    const body = payload as { model: string; keep_alive: number; options: { num_ctx: number } }
+    assert.equal(body.keep_alive, 10)
+    dispatched()
+    resident = { name: body.model, context: body.options.num_ctx, seconds: body.keep_alive }
+    const message = body.model === directModel.name ? { content: 'Direct answer' } : { tool_calls: [
+      { function: { name: 'demo_draft', arguments: { reference: 'demo-a' } } },
+    ] }
+    return consume(bytes(JSON.stringify({ done: true, message, load_duration: 4000000 })))
+  }
+  const provider = createOllamaInference({ infer: wire }, readInferenceConfig())
+  function snapshot(freeMiB = resident ? 1800 : 8192, observedAt = Date.now()) {
+    return { node, inferenceAllowed: true, residencyVersion: '0.40.3',
+      observation: { runningFrom: observedAt - 2, gpuFrom: observedAt },
+      status: { backendVersion: '0.40.3', ollama: reachable, telemetry: reachable, gpuState: 'available',
+        gpus: [{ state: 'available', stale: false, inconsistentFields: [], memoryFreeBytes: freeMiB * 2 ** 20,
+          memoryTotalBytes: 8 * 2 ** 30, utilizationPercent: 0 }] },
+      inventory: { catalog: reachable, running: { ...reachable, successfulAt: new Date(observedAt - 1).toISOString() },
+        models: [directModel, config.model].map((model) => {
+        const loaded = resident?.name === model.name
+        return { ...model, installed: true, loadState: loaded ? 'loaded' : 'unloaded',
+          ...(loaded && resident ? { residentDigest: model.digest, contextLength: resident.context, vramBytes: 6000 * 2 ** 20,
+            expiresAt: new Date(observedAt + resident.seconds * 1000).toISOString() } : {}) }
+      }) },
+    } as unknown as Snapshot
+  }
+  async function runClaim(claim: NonNullable<Awaited<ReturnType<typeof jobs.claim>>>) {
+    const output = await provider.execute(claim.url, claim.job.modelName, claim.input, signal,
+      { delta: async () => {}, dispatched() {} }, { keepAliveSeconds: claim.keepAliveSeconds })
+    await jobs.complete(claim.job.id, claim.job.worker!, { ...output, status: 'SUCCEEDED', reason: null, held: false })
+    return output
+  }
+  const aFirst = await jobs.enqueue(actor, randomUUID(), direct)
+  const cold = await jobs.claim('fixture-a', [snapshot()])
+  assert.equal(cold?.job.id, aFirst.id)
+  assert.equal(cold.job.reservedMiB, 6000)
+  await runClaim(cold)
+  await wait(5)
+  const aAgain = await jobs.enqueue(actor, randomUUID(), direct)
+  const warm = await jobs.claim('fixture-b', [snapshot()])
+  assert.equal(warm?.job.id, aAgain.id)
+  assert.equal(warm.job.reservedMiB, 256)
+  assert.ok(timeline(warm.job).some((event) => event.reason === 'MODEL_READY'))
+  await runClaim(warm)
 
   const result = request('/v1/chat/completions', modelInput, 'call-a')
   let child
@@ -202,22 +289,63 @@ test('owned runs, recovery, cancellation, M2 callbacks and approval share durabl
     if (!child) await wait(50)
   }
   assert.ok(child)
-  const direct: InferenceRequest = { kind: 'CHAT', routing: 'MANUAL', model: config.model, contextTokens: 1024,
-    outputTokens: 64, messages: [{ role: 'user', content: 'Direct fixture' }] }
-  const directJob = await jobs.enqueue(actor, randomUUID(), direct)
-  const reachable = { state: 'reachable', stale: false }
-  const snapshot = { node, inferenceAllowed: true,
-    status: { ollama: reachable, telemetry: reachable, gpuState: 'available', gpus: [{ state: 'available', stale: false,
-      inconsistentFields: [], memoryFreeBytes: 8 * 2 ** 30, memoryTotalBytes: 8 * 2 ** 30, utilizationPercent: 0 }] },
-    inventory: { catalog: reachable, running: reachable, models: [{ ...config.model, installed: true, loadState: 'unloaded' }] },
-  } as unknown as Snapshot
-  const claims = await Promise.all([jobs.claim('fixture-a', [snapshot]), jobs.claim('fixture-b', [snapshot])])
+  assert.ok(child.runUntil && child.waitingUntil < child.runUntil && child.runUntil < first.deadline)
+  const blocked = () => db.inferenceJob.findUniqueOrThrow({ where: { id: child.id } })
+  const legacy = snapshot()
+  legacy.node = { ...node, inferenceResidency: { mode: 'UNMANAGED' } }
+  const reference: InferenceRequest = { ...direct, model: config.model }
+  assert.equal(routeJob(reference, [legacy], []).reason, 'INSUFFICIENT_VRAM')
+  const alternate = snapshot(8192)
+  alternate.node = { ...legacy.node, id: randomUUID() }
+  alternate.inventory.models.forEach((value) => { value.loadState = 'unloaded' })
+  assert.equal(routeJob({ ...reference, routing: 'AUTO' }, [legacy, alternate], []).selected?.node.id, alternate.node.id)
+  assert.equal(routeJob(reference, [legacy, alternate], []).selected, null)
+  assert.equal(routeJob({ ...reference, routing: 'AUTO', model: { ...reference.model, digest: 'wrong' } }, [alternate], []).selected, null)
+  assert.equal(routeJob({ ...reference, contextTokens: 65536 + 1 }, [alternate], []).selected, null)
+
+  assert.equal(await jobs.claim('fixture-a', [snapshot()]), null)
+  assert.equal((await blocked()).reason, 'MODEL_SWITCH_NEEDED')
+  await wait(1025)
+  const hold = snapshot()
+  assert.deepEqual(await Promise.all([jobs.claim('fixture-a', [hold]), claimFromProcess('fixture-b', hold)]), [null, null])
+  const planned = await db.inferenceModelSwitch.findUniqueOrThrow({ where: { nodeId: node.id } })
+  assert.equal(planned.jobId, child.id)
+  assert.equal((await blocked()).reason, 'MODEL_SWITCH_REQUESTED')
+  assert.equal((await blocked()).nodeId, null)
+
+  const directJob = await jobs.enqueue(actor === owner.id ? stranger.id : owner.id, randomUUID(), direct)
+  assert.equal(await secondWorker.claim('replacement-worker', [snapshot()]), null)
+  assert.equal((await db.inferenceJob.findUniqueOrThrow({ where: { id: directJob.id } })).reason, 'MODEL_SWITCH_RESERVED')
+  resident = null
+  async function due(jobId: string) {
+    await db.inferenceJob.update({ where: { id: jobId }, data: { nextCheckAt: new Date(0) } })
+  }
+  await due(child.id)
+  assert.equal(await jobs.claim('fixture-a', [snapshot(8192, planned.requestedAt.getTime() - 1)]), null)
+  assert.equal((await blocked()).reason, 'MODEL_AWAITING_TELEMETRY')
+  await wait(5)
+  const beforeRelease = snapshot()
+  beforeRelease.observation!.gpuFrom = beforeRelease.observation!.runningFrom
+  await due(child.id)
+  assert.equal(await jobs.claim('fixture-a', [beforeRelease]), null)
+  assert.equal((await blocked()).reason, 'MODEL_AWAITING_TELEMETRY')
+  assert.ok((await db.inferenceModelSwitch.findUniqueOrThrow({ where: { nodeId: node.id } })).releaseObservedAt)
+  await wait(5)
+  await due(child.id)
+  assert.equal(await jobs.claim('fixture-a', [snapshot(1800)]), null)
+  assert.equal((await blocked()).reason, 'INSUFFICIENT_VRAM')
+  await due(child.id)
+  const observation = snapshot()
+  const claims = await Promise.all([jobs.claim('fixture-a', [observation]), secondWorker.claim('fixture-b', [observation])])
   assert.equal(claims.filter(Boolean).length, 1)
   const claimed = claims.find((entry) => entry?.job.id === child.id)
   assert.ok(claimed)
-  const callId = randomUUID()
-  await jobs.complete(child.id, claimed.job.worker!, { status: 'SUCCEEDED', reason: null, held: false,
-    toolCalls: [{ id: callId, name: 'demo_draft', arguments: { reference: 'demo-a' } }] })
+  assert.deepEqual(timeline(claimed.job).slice(-4).map((event) => event.reason),
+    ['MODEL_RELEASE_CONFIRMED', 'MANUAL_NODE', 'MODEL_LOAD_PENDING', null])
+  assert.equal(claimed.job.reservedMiB, 6000)
+  assert.equal(await db.inferenceModelSwitch.count({ where: { nodeId: node.id } }), 0)
+  const answer = await runClaim(claimed)
+  const callId = answer.toolCalls![0].id
   const response = await result
   assert.equal(response.status, 200)
   assert.equal((await response.json()).choices[0].finish_reason, 'tool_calls')
@@ -234,7 +362,16 @@ test('owned runs, recovery, cancellation, M2 callbacks and approval share durabl
   assert.deepEqual(await (await request('/tools/demo_draft', args, callId)).json(),
     { reference: 'demo-a', status: 'entwurf', synthetic: true })
   assert.equal((await db.inferenceJob.findUniqueOrThrow({ where: { id: directJob.id } })).status, 'WAITING_RESOURCES')
-  await jobs.cancel(directJob.id, actor, false)
+  await wait(Math.max(0, directJob.createdAt.getTime() + 1010 - Date.now()))
+  await due(directJob.id)
+  assert.equal(await jobs.claim('fixture-a', [snapshot()]), null)
+  assert.equal((await db.inferenceModelSwitch.findUniqueOrThrow({ where: { nodeId: node.id } })).jobId, directJob.id)
+  resident = null
+  await wait(5)
+  await due(directJob.id)
+  const back = await secondWorker.claim('fixture-b', [snapshot()])
+  assert.equal(back?.job.id, directJob.id)
+  await runClaim(back)
   complete = true
   await worker.once()
   const final = await db.agentRun.findUniqueOrThrow({ where: { id: first.id }, include: runDetails })
@@ -255,11 +392,61 @@ test('owned runs, recovery, cancellation, M2 callbacks and approval share durabl
   const stream = await fetch(browser + '/events', { headers: { Cookie: authorized } })
   assert.equal(stream.status, 200)
   assert.match(await stream.text(), /event: snapshot\n.*Endgültige Antwort/)
+  const reconnect = await fetch(browser + '/events', { headers: { Cookie: authorized, 'Last-Event-ID': '0' } })
+  assert.match(await reconnect.text(), /event: snapshot\n.*Endgültige Antwort/)
+
+  complete = false
+  const waiting = await store.enqueue(actor, randomUUID(), { text: 'Resource timeout fixture' })
+  await worker.once()
+  const timedOut = request('/v1/chat/completions', modelInput, 'call-timeout',
+    delegation(config, waiting.id, actor, waiting.deadline), waiting.id)
+  let blockedChild
+  for (let attempt = 0; attempt < 30 && !blockedChild; attempt++) {
+    blockedChild = await db.inferenceJob.findFirst({ where: { agentStep: { runId: waiting.id } } })
+    if (!blockedChild) await wait(50)
+  }
+  assert.ok(blockedChild)
+  const external = snapshot()
+  external.inventory.models.find((value) => value.name === directModel.name)!.expiresAt = new Date(Date.now() + 300000).toISOString()
+  assert.equal(await jobs.claim('fixture-a', [external]), null)
+  assert.equal((await db.inferenceJob.findUniqueOrThrow({ where: { id: blockedChild.id } })).reason, 'MODEL_RESIDENCY_EXTERNAL')
+  await db.inferenceJob.update({ where: { id: blockedChild.id }, data: { waitingUntil: new Date(0) } })
+  const timeoutResponse = await timedOut
+  assert.equal(timeoutResponse.status, 504)
+  assert.equal((await timeoutResponse.json()).error.code, 'AGENT_MODEL_QUEUE_TIMEOUT')
+  await worker.once()
+  const failure = await store.owned(waiting.id, actor)
+  assert.equal(failure?.status, 'FAILED')
+  assert.equal(failure.reason, 'AGENT_MODEL_QUEUE_TIMEOUT')
+  assert.equal(view(failure, actor).steps[0].reason, 'QUEUE_TIMEOUT')
+  assert.equal(await db.inferenceModelSwitch.count({ where: { nodeId: node.id } }), 0)
+
+  const cancelling = await store.enqueue(actor, randomUUID(), { text: 'Cancel model switch fixture' })
+  await worker.once()
+  const pendingCallback = request('/v1/chat/completions', modelInput, 'call-cancel',
+    delegation(config, cancelling.id, actor, cancelling.deadline), cancelling.id)
+  let cancelledChild
+  for (let attempt = 0; attempt < 30 && !cancelledChild; attempt++) {
+    cancelledChild = await db.inferenceJob.findFirst({ where: { agentStep: { runId: cancelling.id } } })
+    if (!cancelledChild) await wait(50)
+  }
+  assert.ok(cancelledChild)
+  await wait(1000)
+  assert.equal(await jobs.claim('fixture-a', [snapshot()]), null)
+  assert.equal((await db.inferenceModelSwitch.findUniqueOrThrow({ where: { nodeId: node.id } })).jobId, cancelledChild.id)
+  assert.equal((await store.cancel(cancelling.id, actor, false)).status, 'CANCEL_REQUESTED')
+  const exited = await db.inferenceJob.findUniqueOrThrow({ where: { id: cancelledChild.id } })
+  assert.equal(exited.status, 'CANCELLED')
+  assert.equal(exited.held, false)
+  assert.equal(exited.nodeId, null)
+  assert.equal(await db.inferenceModelSwitch.count({ where: { nodeId: node.id } }), 0)
+  assert.ok([403, 409].includes((await pendingCallback).status))
+  await worker.once()
   const neverDispatched = await store.enqueue(actor, randomUUID(), { text: 'Cancel fixture' })
   assert.equal((await store.cancel(neverDispatched.id, actor, false)).status, 'CANCELLED')
   const lost = await store.enqueue(actor, randomUUID(), { text: 'Lost dispatch fixture' })
   await db.agentRun.update({ where: { id: lost.id }, data: { dispatchAt: new Date(), status: 'RUNNING' } })
   await worker.once()
   assert.equal((await store.owned(lost.id, actor))?.status, 'INTERRUPTED')
-  assert.equal(submits, 2)
+  assert.equal(submits, 4)
 })

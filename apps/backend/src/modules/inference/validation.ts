@@ -26,6 +26,15 @@ export const modelPolicySchema = z.strictObject({
 export const modelPolicies = z.array(modelPolicySchema).max(32).refine((policies) =>
   new Set(policies.map((value) => value.name)).size === policies.length)
 
+export const residencyPolicy = z.discriminatedUnion('mode', [
+  z.strictObject({ mode: z.literal('UNMANAGED') }),
+  z.strictObject({
+    mode: z.literal('BOUNDED_TTL'),
+    keepAliveSeconds: z.number().int().min(3).max(30),
+    modelSlots: z.number().int().min(1).max(8),
+  }),
+])
+
 export const inferencePolicySchema = z.strictObject({
   url: z.string().trim().min(1).max(512).nullable(),
   enabled: z.boolean(),
@@ -33,6 +42,7 @@ export const inferencePolicySchema = z.strictObject({
   slots: z.number().int().min(1).max(8),
   reserveMiB: z.number().int().min(256).max(32768),
   models: modelPolicies,
+  residency: residencyPolicy.optional(),
 }).refine((value) => !value.enabled || (value.url !== null && value.models.length > 0))
 
 const selection = {
@@ -111,6 +121,7 @@ export function parseScheduledInference(input: unknown): ScheduledInference {
 
 const operator = z.object({
   INFERENCE_CONNECT_MS: z.coerce.number().int().min(250).max(15000).default(4000),
+  INFERENCE_HEADER_MS: z.coerce.number().int().min(2000).max(180000).default(60000),
   INFERENCE_IDLE_MS: z.coerce.number().int().min(2000).max(120000).default(30000),
   INFERENCE_TOTAL_MS: z.coerce.number().int().min(10000).max(900000).default(180000),
   INFERENCE_QUEUE_MS: z.coerce.number().int().min(10000).max(3600000).default(180000),

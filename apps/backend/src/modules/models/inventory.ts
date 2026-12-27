@@ -39,6 +39,8 @@ export function modelInventory(
       loadState: runningKnown ? match ? 'loaded' : 'unloaded' : 'unknown',
       vramBytes: runningKnown ? match?.vramBytes ?? null : null,
       contextLength: runningKnown ? match?.contextLength ?? null : null,
+      expiresAt: runningKnown ? match?.expiresAt ?? null : null,
+      residentDigest: runningKnown ? match?.digest ?? null : null,
     })
   }
   for (const model of active) {
@@ -47,6 +49,7 @@ export function modelInventory(
       installed: installedKnown ? false : null,
       diskBytes: null,
       loadState: runningKnown ? 'loaded' : 'unknown',
+      residentDigest: runningKnown ? model.digest : null,
       vramBytes: runningKnown ? model.vramBytes : null,
       contextLength: runningKnown ? model.contextLength : null,
     })

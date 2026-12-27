@@ -12,6 +12,7 @@ const modelSchema = z.object({
   size: optionalSize,
   size_vram: optionalSize,
   context_length: optionalSize,
+  expires_at: z.iso.datetime({ offset: true }).nullish(),
   capabilities,
   details: z.object({ family: optionalText, quantization_level: optionalText }).nullish(),
 }).refine((value) => value.name || value.model)
@@ -40,6 +41,7 @@ export interface CatalogEntry {
 export interface RunningEntry extends Omit<CatalogEntry, 'diskBytes'> {
   vramBytes: number | null
   contextLength: number | null
+  expiresAt?: string | null
 }
 
 function identity(model: z.infer<typeof modelSchema>) {
@@ -66,6 +68,7 @@ export function createOllamaAdapter(client: TargetClient) {
       // size_vram gehört zum Modellprozess und erlaubt keine Zuordnung zu einzelnen GPUs.
       return models.map((model) => ({
         ...identity(model), vramBytes: model.size_vram ?? null, contextLength: model.context_length ?? null,
+        expiresAt: model.expires_at ?? null,
       }))
     },
   }

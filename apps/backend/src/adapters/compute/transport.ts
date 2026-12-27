@@ -8,7 +8,7 @@ import type { TargetPolicy, TargetService } from './policy.js'
 type FailureState = Extract<ServiceState, 'unreachable' | 'timeout' | 'unauthorized' | 'invalid_response' | 'blocked'>
 
 export class RemoteFailure extends Error {
-  constructor(public readonly state: FailureState) {
+  constructor(public readonly state: FailureState, public readonly phase?: 'connect' | 'header' | 'idle' | 'total') {
     super(state)
   }
 }
@@ -58,7 +58,7 @@ const operations = {
 type ReadOperation = 'version' | 'catalog' | 'running' | 'metrics'
 export type InferenceOperation = 'chat' | 'embed'
 type BodyReader<T> = (body: AsyncIterable<Buffer>) => Promise<T>
-type RequestBudget = { total: number; connect?: number; idle?: number }
+type RequestBudget = { total: number; connect?: number; idle?: number; header?: number }
 export const runtimeId = /^[A-Za-z0-9_-]{1,128}$/
 type HermesOperation = 'models' | 'capabilities' | 'toolsets' | 'submit' | 'status' | 'events' | 'stop' | 'cancel'
 type ExchangeOptions = { statuses: number[]; headers?: Record<string, string>; sse?: boolean }
@@ -77,6 +77,7 @@ export function createTargetClient(policy: TargetPolicy, timeoutMs: number, reso
     const deadline = AbortSignal.timeout(budget.total)
     const connection = new AbortController()
     const timer = budget.connect ? setTimeout(() => connection.abort(), budget.connect) : undefined
+    let responseTimer: NodeJS.Timeout | undefined
     const signal = AbortSignal.any([parent, deadline, connection.signal])
     try {
       const addresses = isIP(target.hostname) ? [target.hostname] : await resolve(target.hostname, signal)
@@ -111,6 +112,8 @@ export function createTargetClient(policy: TargetPolicy, timeoutMs: number, reso
             ...options.headers,
           },
         }, async (response) => {
+          clearTimeout(responseTimer)
+          if (budget.idle) response.setTimeout(budget.idle, () => outgoing.destroy(new RemoteFailure('timeout', 'idle')))
           try {
             const status = response.statusCode ?? 0
             if (status === 401 || status === 403) throw new RemoteFailure('unauthorized')
@@ -126,7 +129,6 @@ export function createTargetClient(policy: TargetPolicy, timeoutMs: number, reso
             response.destroy()
           }
         })
-        if (budget.idle) outgoing.setTimeout(budget.idle, () => outgoing.destroy(new RemoteFailure('timeout')))
         outgoing.once('socket', (socket) => {
           socket.once(tls ? 'secureConnect' : 'connect', () => {
             if (normalizedIp(socket.remoteAddress) !== normalizedIp(address)) {
@@ -136,6 +138,7 @@ export function createTargetClient(policy: TargetPolicy, timeoutMs: number, reso
             clearTimeout(timer)
             if (body !== undefined) {
               dispatched?.()
+              if (budget.header) responseTimer = setTimeout(() => outgoing.destroy(new RemoteFailure('timeout', 'header')), budget.header)
               outgoing.end(body)
             }
           })
@@ -144,10 +147,12 @@ export function createTargetClient(policy: TargetPolicy, timeoutMs: number, reso
         if (body === undefined) outgoing.end()
       })
     } catch (error) {
-      if (deadline.aborted || connection.signal.aborted) throw new RemoteFailure('timeout')
+      if (deadline.aborted || connection.signal.aborted) throw new RemoteFailure('timeout', deadline.aborted ? 'total' : 'connect')
+      if (error instanceof RemoteFailure) throw error
       throw new RemoteFailure(failureState(error))
     } finally {
       clearTimeout(timer)
+      clearTimeout(responseTimer)
     }
   }
 
@@ -158,8 +163,9 @@ export function createTargetClient(policy: TargetPolicy, timeoutMs: number, reso
     },
     async infer<T>(
       baseUrl: string, operation: InferenceOperation, payload: object, signal: AbortSignal,
-      budget: Required<RequestBudget>, consume: BodyReader<T>, dispatched: () => void,
+      budget: RequestBudget, consume: BodyReader<T>, dispatched: () => void,
     ) {
+      if ('keep_alive' in payload && !policy.ruleFor('inference', baseUrl)?.residency) throw new RemoteFailure('blocked')
       return (await exchange('inference', baseUrl, operations[operation], signal, budget, 4 * limitBytes,
         consume, JSON.stringify(payload), dispatched)).value
     },

@@ -82,6 +82,8 @@ export interface ModelDeployment {
   diskBytes: number | null
   vramBytes: number | null
   contextLength: number | null
+  expiresAt?: string | null
+  residentDigest?: string | null
 }
 
 export interface NodeModels {

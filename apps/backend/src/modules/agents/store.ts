@@ -3,13 +3,14 @@ import type { AgentRunView, AgentStatus } from '@ai-harness/shared'
 import { Prisma } from '../../../generated/prisma/client.js'
 import type { Database } from '../../db/client.js'
 import { ApiError } from '../../http/errors.js'
-import { json, terminal } from '../inference/store.js'
+import { createJobStore, json, terminal } from '../inference/store.js'
+import { readInferenceConfig } from '../inference/validation.js'
 import { agentId, type AgentConfig } from './config.js'
 
 export const active: AgentStatus[] = ['QUEUED', 'RUNNING', 'WAITING_FOR_TOOL', 'WAITING_FOR_APPROVAL', 'CANCEL_REQUESTED']
 export type Tx = Prisma.TransactionClient
 export const runDetails = { session: { include: { agent: true } }, steps: { orderBy: { createdAt: 'asc' },
-  include: { approval: true, job: { select: { status: true } } } } } satisfies Prisma.AgentRunInclude
+  include: { approval: true, job: { select: { status: true, reason: true, held: true } } } } } satisfies Prisma.AgentRunInclude
 export type Run = Prisma.AgentRunGetPayload<{ include: typeof runDetails }>
 
 export function fingerprint(value: unknown) {
@@ -44,6 +45,7 @@ export function view(row: Run, owner: string, operating = false): AgentRunView {
     steps: row.steps.map((step) => ({
       id: step.id, kind: step.kind as 'MODEL' | 'TOOL', name: step.name, state: step.job?.status ?? step.state,
       jobId: step.jobId,
+      reason: step.job?.reason,
       approval: step.approval ? { state: step.approval.state, expiresAt: step.approval.expiresAt.toISOString() } : undefined,
       ...(retained ? { arguments: step.arguments, result: step.result } : {}),
     })),
@@ -156,6 +158,7 @@ export function createAgentStore(db: Database, config: AgentConfig | null, reten
         const data = row.dispatchAt
           ? { status: 'CANCEL_REQUESTED' as const, reason: 'CANCELLED_BY_USER', revision: { increment: 1 }, events: audit(row, 'CANCEL_REQUESTED') }
           : finish(row, 'CANCELLED', 'CANCELLED_BY_USER')
+        await createJobStore(db, readInferenceConfig()).cancelAgentChildren(tx, row.session.ownerId, row.id, 'CANCELLED_BY_USER')
         return tx.agentRun.update({ where: { id }, data, include: runDetails })
       })
     },

@@ -172,7 +172,8 @@ class RunAdapter:
                              "runs_idempotency": {"supported": True, "retention_seconds": REPLAY_SECONDS}}}
         if self.ready:
             caps["harness_bridge"] = {"contract": "run-bound-v1", "pin": BRIDGE_PIN, "model_gateway_only": True,
-                                       "effective_tools": self.settings.tools, "autonomous_jobs": False}
+                                       "effective_tools": self.settings.tools, "autonomous_jobs": False,
+                                       "run_timeout_seconds": self.settings.timeout}
         return web.json_response(caps)
 
     async def toolsets(self, _request):
@@ -244,10 +245,12 @@ class RunAdapter:
 
     async def observe(self, run, binding, child):
         stream = asyncio.create_task(self.observe_stream(run, child))
+        deadline_elapsed = False
         try:
             while run.status["status"] not in TERMINAL:
                 deadline = min(binding.expires, run.stopped_at + 12) if run.stopped_at is not None else binding.expires
                 if time.monotonic() >= deadline:
+                    deadline_elapsed = run.stopped_at is None
                     raise Refusal(504, "run_deadline")
                 code, data, _ = await child.json("GET", f"/v1/runs/{run.native_id}", timeout=3)
                 if code != 200:
@@ -260,17 +263,24 @@ class RunAdapter:
                     break
                 await asyncio.sleep(.2)
         except (Refusal, ClientError, OSError, TimeoutError, RecursionError, ValueError):
-            run.status = {"run_id": run.native_id, "status": "interrupted"}
-            run.notify()
+            if not deadline_elapsed:
+                run.status = {"run_id": run.native_id, "status": "interrupted"}
+                run.notify()
         finally:
             binding.revoke()
             stream.cancel()
             with suppress(asyncio.CancelledError):
                 await stream
+            closed = False
             try:
                 await child.close()
+                closed = True
             finally:
                 self.active = None
+                if deadline_elapsed:
+                    run.status = ({"run_id": run.native_id, "status": "failed", "reason": "run_deadline"} if closed else
+                                  {"run_id": run.native_id, "status": "interrupted"})
+                    run.notify()
 
     async def observe_stream(self, run, child):
         while run.status["status"] not in TERMINAL:

@@ -6,13 +6,14 @@ import type { Database } from '../../db/client.js'
 import { log } from '../../logging.js'
 import { createJobStore, json, terminal } from '../inference/store.js'
 import { delegation, type AgentConfig } from './config.js'
-import { active, audit, createAgentStore, locked, runDetails, type Run } from './store.js'
+import { active, audit, createAgentStore, locked, runDetails, type Run, type Tx } from './store.js'
 
 export async function handshake(runtime: Hermes, config: AgentConfig, signal: AbortSignal) {
   const { models, capabilities, toolsets } = await runtime.discover(signal)
   const bridge = capabilities.harness_bridge
   const allowed = new Set<string>(config.tools)
   return models.includes(config.runtimeModel) && bridge?.pin === config.pin &&
+    (bridge.run_timeout_seconds === undefined || bridge.run_timeout_seconds * 1000 >= config.timeoutMs) &&
     bridge.effective_tools.length === allowed.size && new Set(bridge.effective_tools).size === allowed.size &&
     bridge.effective_tools.every((name) => allowed.has(name)) &&
     toolsets.filter((set) => set.enabled).every((set) => set.tools.length > 0 && set.tools.every((name) => allowed.has(name)))
@@ -26,12 +27,13 @@ export function createAgentWorker(db: Database, config: AgentConfig | null, runt
   let pulse: Promise<void> | undefined
   let sweepAt = 0
 
-  async function change(claim: Run, operation: (row: Run) => Parameters<Database['agentRun']['update']>[0]['data'] | null) {
+  type Update = Parameters<Database['agentRun']['update']>[0]['data'] | null
+  async function change(claim: Run, operation: (row: Run, tx: Tx) => Update | Promise<Update>) {
     return locked(db, async (tx) => {
       const row = await tx.agentRun.findFirst({ where: {
         id: claim.id, worker: claim.worker, leaseUntil: { gt: new Date() }, status: { in: active },
       }, include: runDetails })
-      const data = row && operation(row)
+      const data = row && await operation(row, tx)
       return data ? tx.agentRun.update({ where: { id: claim.id }, data, include: runDetails }) : row
     })
   }
@@ -53,25 +55,26 @@ export function createAgentWorker(db: Database, config: AgentConfig | null, runt
   }
 
   async function finish(claim: Run, status: AgentStatus, reason: string | null, output?: string, metadata?: object) {
-    const changed = await change(claim, (row) => {
+    await change(claim, async (row, tx) => {
       if (status === 'SUCCEEDED' && row.status === 'CANCEL_REQUESTED') {
+        await jobs.cancelAgentChildren(tx, row.session.ownerId, row.id, row.reason ?? 'CANCELLED_BY_USER')
         return { ...store.finish(row, 'INTERRUPTED', 'CANCEL_UNCONFIRMED'), output: null }
       }
       const modelSteps = row.steps.filter((step) => step.kind === 'MODEL')
       // Ein Runtime-Ergebnis allein ist kein Beleg für die Scheduler-Ausführung.
       if (status === 'SUCCEEDED' && (!modelSteps.length || modelSteps.some((step) => step.job?.status !== 'SUCCEEDED') ||
           row.steps.some((step) => step.kind === 'TOOL' && step.state === 'PENDING'))) {
+        await jobs.cancelAgentChildren(tx, row.session.ownerId, row.id, 'AGENT_EXECUTION_UNVERIFIED')
         return { ...store.finish(row, 'FAILED', 'AGENT_EXECUTION_UNVERIFIED'), output: null }
       }
+      if (status !== 'SUCCEEDED') await jobs.cancelAgentChildren(tx, row.session.ownerId, row.id, reason ?? 'AGENT_MODEL_CANCELLED')
       return { ...store.finish(row, status, reason), output: status === 'SUCCEEDED' ? output : null,
         ...(metadata ? { runtime: json(metadata) } : {}) }
     })
-    if (changed && changed.status !== 'SUCCEEDED' && !active.includes(changed.status)) await cancelChildren(changed)
   }
 
   async function cancelChildren(row: Run) {
-    await Promise.all(row.steps.filter((step) => step.jobId && step.job && !terminal(step.job.status))
-      .map((step) => jobs.cancel(step.jobId!, row.session.ownerId, false)))
+    await locked(db, (tx) => jobs.cancelAgentChildren(tx, row.session.ownerId, row.id, row.reason ?? 'AGENT_MODEL_CANCELLED'))
   }
 
   function runStatus(status: NonNullable<Awaited<ReturnType<Hermes['status']>>>) {
@@ -86,6 +89,10 @@ export function createAgentWorker(db: Database, config: AgentConfig | null, runt
     }
     const signal = controller.signal
     if (!claim.dispatchAt) {
+      if (claim.deadline.getTime() <= Date.now()) {
+        await finish(claim, 'FAILED', 'AGENT_RUN_TIMEOUT')
+        return
+      }
       let ready = false
       try {
         ready = Date.now() < claim.deadline.getTime() && claim.session.agent.enabled &&
@@ -123,17 +130,29 @@ export function createAgentWorker(db: Database, config: AgentConfig | null, runt
       await finish(claim, 'INTERRUPTED', 'DISPATCH_UNKNOWN')
       return
     }
+    if (claim.status !== 'CANCEL_REQUESTED') {
+      const child = claim.steps.find((step) => step.job && terminal(step.job.status) && step.job.status !== 'SUCCEEDED')?.job
+      if (child) {
+        const reason = child.reason === 'QUEUE_TIMEOUT' ? 'AGENT_MODEL_QUEUE_TIMEOUT' :
+          child.reason === 'AGENT_CALLBACK_TIMEOUT' || child.reason?.startsWith('PROVIDER_') && child.reason.endsWith('TIMEOUT') ? 'AGENT_MODEL_TIMEOUT' :
+          child.status === 'CANCELLED' ? 'AGENT_MODEL_CANCELLED' :
+          child.held || child.status === 'INTERRUPTED' ? 'AGENT_MODEL_INTERRUPTED' : 'AGENT_MODEL_FAILED'
+        await finish(claim, reason === 'AGENT_MODEL_INTERRUPTED' ? 'INTERRUPTED' : 'FAILED', reason)
+        await runtime.cancel(claim.runtimeId, false, signal).catch(() => false)
+        return
+      }
+    }
     let status: Awaited<ReturnType<Hermes['status']>>
-    const overdue = Date.now() >= claim.deadline.getTime()
     try {
       status = await runtime.status(claim.runtimeId, signal)
     } catch (error) {
-      if (overdue) await finish(claim, 'INTERRUPTED', 'RUNTIME_TIMEOUT')
+      if (Date.now() >= claim.deadline.getTime()) await finish(claim, 'INTERRUPTED', 'RUNTIME_TIMEOUT')
       else if (['invalid_response', 'blocked', 'unauthorized'].includes(failureState(error))) {
         await finish(claim, 'INTERRUPTED', 'RUNTIME_STATUS_INVALID')
       }
       return
     }
+    const overdue = Date.now() >= claim.deadline.getTime()
     if (!status || ['unknown', 'interrupted'].includes(status.status)) {
       await finish(claim, 'INTERRUPTED', 'RUNTIME_STATE_UNKNOWN')
       return
@@ -147,20 +166,25 @@ export function createAgentWorker(db: Database, config: AgentConfig | null, runt
     const hasControls = Object.keys(status.pending_controls ?? {}).length > 0 ||
       ['waiting_for_approval', 'waiting_for_tool'].includes(status.status)
     if (status.status === 'cancelled' || status.status === 'failed') {
-      await finish(claim, status.status === 'cancelled' ? 'CANCELLED' : 'FAILED',
-        status.status === 'cancelled' ? claim.reason ?? 'RUNTIME_CANCELLED' : 'RUNTIME_FAILED', undefined, runStatus(status))
+      const deadline = status.reason === 'run_deadline' || claim.reason === 'AGENT_RUN_TIMEOUT' || overdue
+      const cancelled = claim.reason === 'CANCELLED_BY_USER' || (!deadline && status.status === 'cancelled')
+      await finish(claim, cancelled ? 'CANCELLED' : 'FAILED',
+        cancelled ? claim.reason ?? 'RUNTIME_CANCELLED' : deadline ? 'AGENT_RUN_TIMEOUT' : 'RUNTIME_FAILED', undefined, runStatus(status))
       return
     }
     if (claim.status === 'CANCEL_REQUESTED' || overdue || hasControls || !claim.session.agent.enabled ||
         claim.agentVersion !== claim.session.agent.version) {
-      await cancelChildren(claim)
-      const armed = await change(claim, (row) => row.controlAt ? null : {
-        controlAt: new Date(), status: 'CANCEL_REQUESTED', revision: { increment: 1 },
-        reason: row.reason ?? (overdue ? 'RUNTIME_TIMEOUT' : hasControls ? 'RUNTIME_CONTROL_UNSUPPORTED' : 'AGENT_DISABLED'),
-        events: audit(row, 'STOP_REQUESTED'),
+      const armed = await change(claim, async (row, tx) => {
+        if (row.controlAt) return null
+        const reason = row.reason ?? (overdue ? 'AGENT_RUN_TIMEOUT' : hasControls ? 'RUNTIME_CONTROL_UNSUPPORTED' : 'AGENT_DISABLED')
+        await jobs.cancelAgentChildren(tx, row.session.ownerId, row.id, reason)
+        return { controlAt: new Date(), status: 'CANCEL_REQUESTED', revision: { increment: 1 },
+          reason, events: audit(row, 'STOP_REQUESTED') }
       })
       if (armed?.controlAt && !claim.controlAt) await runtime.cancel(claim.runtimeId, status.status === 'queued', signal).catch(() => false)
-      if (overdue || status.status === 'completed' ||
+      if (status.status === 'completed' && overdue && claim.reason !== 'CANCELLED_BY_USER') {
+        await finish(claim, 'FAILED', 'AGENT_RUN_TIMEOUT')
+      } else if (status.status === 'completed' ||
           (claim.controlAt && Date.now() - claim.controlAt.getTime() >= 15000)) {
         await finish(claim, 'INTERRUPTED', 'CANCEL_UNCONFIRMED')
       }
@@ -191,6 +215,7 @@ export function createAgentWorker(db: Database, config: AgentConfig | null, runt
   }
 
   async function once() {
+    await jobs.expire()
     if (sweepAt <= Date.now()) {
       sweepAt = Date.now() + 15000
       await store.expire()

@@ -21,6 +21,8 @@ function NodeForm({ node, busy, onSave, onCancel }: {
 }) {
   const [policyError, setPolicyError] = useState<string>()
   const policy = node?.inference
+  const [managed, setManaged] = useState(policy?.residency?.mode === 'BOUNDED_TTL')
+  const residency = policy?.residency?.mode === 'BOUNDED_TTL' ? policy.residency : undefined
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -44,6 +46,8 @@ function NodeForm({ node, busy, onSave, onCancel }: {
         url: String(values.get('inferenceUrl') ?? '').trim() || null,
         enabled: values.has('inferenceEnabled'), drain: values.has('inferenceDrain'),
         slots: Number(values.get('inferenceSlots')), reserveMiB: Number(values.get('inferenceReserve')), models,
+        residency: managed ? { mode: 'BOUNDED_TTL', keepAliveSeconds: Number(values.get('keepAliveSeconds')),
+          modelSlots: Number(values.get('modelSlots')) } : { mode: 'UNMANAGED' },
       },
     })
   }
@@ -76,6 +80,14 @@ function NodeForm({ node, busy, onSave, onCancel }: {
             <label>Parallele Aufträge<input name="inferenceSlots" type="number" min={1} max={8} required defaultValue={policy?.slots ?? 1} /></label>
             <label>VRAM-Reserve (MiB)<input name="inferenceReserve" type="number" min={256} max={32768} required defaultValue={policy?.reserveMiB ?? 1024} /></label>
           </div>
+          <label className="checkbox-field"><input name="boundedResidency" type="checkbox" checked={managed}
+            onChange={(event) => setManaged(event.currentTarget.checked)} /> Modellwechsel mit begrenzter Ollama-Verweildauer</label>
+          {managed && <div className="inference-controls">
+            <label>Keep-alive (Sekunden)<input name="keepAliveSeconds" type="number" min={3} max={30} required
+              defaultValue={residency?.keepAliveSeconds ?? 10} /></label>
+            <label>Ollama-Modellplätze<input name="modelSlots" type="number" min={1} max={8} required
+              defaultValue={residency?.modelSlots ?? 1} /></label>
+          </div>}
           <label>Modellrichtlinien (JSON)
             <textarea name="inferenceModels" rows={6} defaultValue={JSON.stringify(policy?.models ?? [], null, 2)}
               placeholder='[{"name":"modell:tag","kinds":["CHAT"],"maxContext":4096,"memoryMiB":5000}]' />

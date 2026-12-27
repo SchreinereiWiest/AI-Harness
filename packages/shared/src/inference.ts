@@ -24,7 +24,11 @@ export interface NodeInferencePolicy {
   slots: number
   reserveMiB: number
   models: ModelPolicy[]
+  residency?: ModelResidencyPolicy
 }
+
+export type ModelResidencyPolicy = { mode: 'UNMANAGED' } |
+  { mode: 'BOUNDED_TTL'; keepAliveSeconds: number; modelSlots: number }
 
 export interface InferenceModel {
   nodeId: string

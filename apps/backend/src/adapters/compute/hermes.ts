@@ -10,6 +10,7 @@ const statusSchema = z.object({
   usage: z.object({ input_tokens: count, output_tokens: count }).nullish(),
   pending_controls: z.union([z.array(z.unknown()).max(32), z.record(z.string(), z.unknown())]).nullish(),
   admission_id: id.nullish(), execution_generation: z.number().int().safe().nonnegative().nullish(),
+  reason: z.literal('run_deadline').optional(),
 })
 const eventSchema = z.object({
   run_id: id, seq: z.number().int().safe().nonnegative(),
@@ -24,6 +25,7 @@ const capabilitiesSchema = z.object({
   harness_bridge: z.object({
     contract: z.literal('run-bound-v1'), pin: z.string().max(128), model_gateway_only: z.literal(true),
     effective_tools: z.array(z.string().regex(/^[a-z_]{1,48}$/)).max(8), autonomous_jobs: z.literal(false),
+    run_timeout_seconds: z.number().int().min(30).max(900).optional(),
   }).optional(),
 })
 

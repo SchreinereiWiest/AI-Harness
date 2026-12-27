@@ -17,10 +17,13 @@ export interface ProviderUsage {
 
 type ProviderResult = { text: string | null; embeddings: number[][] | null; usage: ProviderUsage; toolCalls?: AgentToolCall[] }
 type Hooks = { delta: (text: string) => Promise<void>; dispatched: () => void }
+export type ProviderExecution = { keepAliveSeconds?: number }
 
 export interface InferenceProvider {
   readonly capabilities: readonly ('CHAT' | 'EMBED')[]
-  execute(url: string, model: string, request: ScheduledInference, signal: AbortSignal, hooks: Hooks): Promise<ProviderResult>
+  readonly residency?: 'BOUNDED_TTL'
+  execute(url: string, model: string, request: ScheduledInference, signal: AbortSignal, hooks: Hooks,
+    execution?: ProviderExecution): Promise<ProviderResult>
 }
 
 function number(value: unknown) {
@@ -138,19 +141,25 @@ export async function readEmbeddings(body: AsyncIterable<Buffer>, count: number)
 
 export function createOllamaInference(client: Pick<TargetClient, 'infer'>, config: InferenceConfig): InferenceProvider {
   const budget = {
-    connect: config.INFERENCE_CONNECT_MS, idle: config.INFERENCE_IDLE_MS, total: config.INFERENCE_TOTAL_MS,
+    connect: config.INFERENCE_CONNECT_MS, header: config.INFERENCE_HEADER_MS,
+    idle: config.INFERENCE_IDLE_MS, total: config.INFERENCE_TOTAL_MS,
   }
   return {
     capabilities: ['CHAT', 'EMBED'],
-    async execute(url, model, input, signal, hooks) {
+    residency: 'BOUNDED_TTL',
+    async execute(url, model, input, signal, hooks, execution) {
       const options = { num_ctx: input.contextTokens }
+      const seconds = execution?.keepAliveSeconds
+      if (seconds !== undefined && (!Number.isInteger(seconds) || seconds < 3 || seconds > 30)) throw new RemoteFailure('blocked')
+      const residency = seconds === undefined ? {} : { keep_alive: seconds }
       if (input.kind === 'EMBED') {
-        return client.infer(url, 'embed', { model, input: input.input, truncate: false, options },
+        return client.infer(url, 'embed', { model, input: input.input, truncate: false, options, ...residency },
           signal, budget, (body) => readEmbeddings(body, input.input.length), hooks.dispatched)
       }
       const agent = 'agent' in input ? input : null
       return client.infer(url, 'chat', {
         model, messages: agent ? agent.messages.map(ollamaMessage) : input.messages, stream: true, think: input.thinking === true,
+        ...residency,
         ...(agent?.tools.length ? { tools: agent.tools.filter(isTool).map(toolSchema) } : {}),
         options: {
           ...options, num_predict: input.outputTokens,

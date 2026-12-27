@@ -202,7 +202,7 @@ export function TaskInspector({ detail, open, scope, close, refresh, now }: { de
       {detail.run.steps.length > 0 && <div className="inspector-section"><h3>Kindaufträge und Schritte</h3>
         <ol className="task-children">{detail.run.steps.map((step) => <li key={step.id}>
           {step.jobId ? <button className="child-task" type="button" onClick={() => open(`job:${step.jobId}`)}>
-            <Layers3 size={17} aria-hidden /><span>{step.kind === 'MODEL' ? 'Modellaufruf' : step.name}<small>{taskReason(step.state)}</small></span><ChevronRight size={15} aria-hidden />
+            <Layers3 size={17} aria-hidden /><span>{step.kind === 'MODEL' ? 'Modellaufruf' : step.name}<small>{taskReason(step.reason ?? step.state)}</small></span><ChevronRight size={15} aria-hidden />
           </button> : <p>{step.kind === 'TOOL' ? 'Werkzeug' : 'Modell'} · {step.name} · {taskReason(step.state)}</p>}
           {own && step.approval?.state === 'PENDING' && <div className="approval-callout">
             <h4>Werkzeugfreigabe</h4>

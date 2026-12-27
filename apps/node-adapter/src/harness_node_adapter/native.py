@@ -111,6 +111,10 @@ async def main():
     }
     home.joinpath("config.yaml").write_text(json.dumps(configuration), encoding="utf-8")
     os.environ["OPENAI_API_KEY"] = "run-local-transport"
+    # The per-run adapter enforces its own hard deadline. Model queue time is part of that budget.
+    for variable in ("HERMES_API_TIMEOUT", "HERMES_API_CALL_STALE_TIMEOUT",
+                     "HERMES_STREAM_READ_TIMEOUT", "HERMES_STREAM_STALE_TIMEOUT", "HERMES_LOCAL_STREAM_STALE_TIMEOUT"):
+        os.environ[variable] = str(settings["timeout"])
     from gateway.config import PlatformConfig
     from gateway.platforms.api_server import APIServerAdapter
 

@@ -14,7 +14,7 @@ import { createComputeMonitor } from '../src/modules/compute/monitor.js'
 import { parseNvidiaMetrics } from '../src/adapters/compute/nvidia.js'
 import { createTargetPolicy } from '../src/adapters/compute/policy.js'
 import { createTargetClient } from '../src/adapters/compute/transport.js'
-import { readChat, readEmbeddings, type InferenceProvider } from '../src/adapters/compute/inference.js'
+import { createOllamaInference, readChat, readEmbeddings, type InferenceProvider } from '../src/adapters/compute/inference.js'
 import { readInferenceConfig, parseInferenceRequest } from '../src/modules/inference/validation.js'
 import { createJobStore } from '../src/modules/inference/store.js'
 import { routeJob, snapshots } from '../src/modules/inference/routing.js'
@@ -63,7 +63,45 @@ test('inference requires a dedicated authenticated HTTPS rule and bounded provid
   assert.deepEqual(parseInferenceRequest({ ...base, kind: 'EMBED', input: 'text' }), { ...base, kind: 'EMBED', input: ['text'] })
   assert.throws(() => parseInferenceRequest({ ...base, kind: 'EMBED', input: 'x'.repeat(1025) }))
   assert.throws(() => parseInferenceRequest({ ...base, kind: 'EMBED', input: 'text', options: { num_gpu: 0 } }))
+  assert.throws(() => parseInferenceRequest({ ...base, kind: 'EMBED', input: 'text', keep_alive: -1 }))
   assert.throws(() => parseInferenceRequest({ ...base, kind: 'CHAT', messages: [{ role: 'user', content: 'text' }], outputTokens: 1024 }))
+})
+
+test('only the operator-bound Ollama target can use configured residency and the embed wire stays bounded', async () => {
+  const host = '192.0.2.10'
+  const url = 'https://compute.example.test/run'
+  const inventoryUrl = 'https://compute.example.test/inventory'
+  const inventory = { service: 'ollama', url: inventoryUrl, addresses: [host] }
+  const inference = { service: 'inference', url, addresses: [host], tokenEnv: 'COMPUTE_SECRET_TEST',
+    ollamaResidency: { inventoryUrl, version: '0.40.3' } }
+  const env = { COMPUTE_SECRET_TEST: 'fixture-private' }
+  assert.throws(() => createTargetPolicy([inference], [], env))
+  assert.throws(() => createTargetPolicy([inventory, inference, { ...inference, url: url + '/alias' }], [], env))
+  const policy = createTargetPolicy([inventory, inference], [], env)
+  assert.equal(policy.ollamaResidency(url, inventoryUrl)?.version, '0.40.3')
+  assert.equal(policy.ollamaResidency(url, inventoryUrl + '/other'), undefined)
+  const unmanaged = createTargetClient(createTargetPolicy([{ ...inference, ollamaResidency: undefined }], [], env), 1000)
+  await assert.rejects(unmanaged.infer(url, 'embed', { keep_alive: 10 }, new AbortController().signal,
+    { total: 250 }, async () => '', () => assert.fail('Unexpected dispatch')), { state: 'blocked' })
+
+  const wire: Array<{ operation: string; body: object }> = []
+  const provider = createOllamaInference({
+    async infer(_url, operation, body, _signal, _budget, consume, dispatched) {
+      wire.push({ operation, body })
+      dispatched()
+      return consume(payload('{"embeddings":[[0,1]]}'))
+    },
+  }, readInferenceConfig({}))
+  const input: InferenceRequest = { kind: 'EMBED', contextTokens: 1024, routing: 'MANUAL',
+    model: { name: 'fixture:embedding', digest: 'embed-digest', nodeId: randomUUID() }, input: ['fixture'] }
+  const hooks = { delta: async () => {}, dispatched() {} }
+  const signal = new AbortController().signal
+  await provider.execute(url, input.model.name, input, signal, hooks)
+  await provider.execute(url, input.model.name, input, signal, hooks, { keepAliveSeconds: 10 })
+  await assert.rejects(provider.execute(url, input.model.name, input, signal, hooks, { keepAliveSeconds: -1 }), { state: 'blocked' })
+  await assert.rejects(provider.execute(url, input.model.name, input, signal, hooks, { keepAliveSeconds: 31 }), { state: 'blocked' })
+  const body = { model: input.model.name, input: input.input, truncate: false, options: { num_ctx: 1024 } }
+  assert.deepEqual(wire, [{ operation: 'embed', body }, { operation: 'embed', body: { ...body, keep_alive: 10 } }])
 })
 
 const testDatabase = process.env.TEST_DATABASE_URL

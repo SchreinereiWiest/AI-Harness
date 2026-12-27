@@ -32,6 +32,17 @@ const invalid = () => new ApiError(400, 'INVALID_AGENT_MODEL_INPUT', 'Unsupporte
 const forbidden = () => new ApiError(403, 'AGENT_DELEGATION_DENIED', 'The service delegation is unavailable.')
 const busy = () => new ApiError(429, 'AGENT_CALLBACK_LIMIT', 'The agent callback limit was reached.')
 
+function modelFailure(reason: string | null) {
+  if (reason === 'QUEUE_TIMEOUT') return new ApiError(504, 'AGENT_MODEL_QUEUE_TIMEOUT', 'The model admission deadline expired.')
+  if (reason === 'AGENT_CALLBACK_TIMEOUT' || reason?.startsWith('PROVIDER_') && reason.endsWith('TIMEOUT')) {
+    return new ApiError(504, 'AGENT_MODEL_TIMEOUT', 'The model execution deadline expired.')
+  }
+  if (reason === 'CANCELLED_BY_USER' || reason === 'AGENT_RUN_TIMEOUT') {
+    return new ApiError(409, 'AGENT_MODEL_CANCELLED', 'The scheduled model request was cancelled.')
+  }
+  return new ApiError(502, 'AGENT_MODEL_FAILED', 'The scheduled model request failed.')
+}
+
 function validateCall(value: z.infer<typeof call>, known: Map<string, AgentToolCall>) {
   const match = known.get(value.id)
   if (!match || match.name !== value.function.name || !isTool(match.name)) throw invalid()
@@ -94,7 +105,7 @@ export function createAgentGateway(db: Database, config: AgentConfig | null, req
           return tx.inferenceJob.findUniqueOrThrow({ where: { id: previous.jobId } })
         }
         if (modelSteps.length >= config.modelCalls || modelSteps.some((step) => step.fingerprint === hash ||
-            !step.job || !terminal(step.job.status)) || run.steps.some((step) => step.state === 'PENDING')) throw busy()
+            step.job?.status !== 'SUCCEEDED') || run.steps.some((step) => step.state === 'PENDING')) throw busy()
         const previousJobs = await tx.inferenceJob.findMany({ where: { agentStep: { runId: run.id }, status: 'SUCCEEDED' },
           select: { toolCalls: true } })
         const known = new Map(previousJobs.flatMap((entry) => (entry.toolCalls ?? []) as unknown as AgentToolCall[])
@@ -137,7 +148,10 @@ export function createAgentGateway(db: Database, config: AgentConfig | null, req
           messages, contextTokens: context, outputTokens, thinking: config.thinking, tools: enabledTools }) as AgentModelRequest
         if (Buffer.byteLength(JSON.stringify(messages)) + outputTokens +
             Buffer.byteLength(JSON.stringify(enabledTools.filter(isTool).map(toolSchema))) > context) throw invalid()
-        const child = await jobs.enqueueAgent(tx, run.session.ownerId, randomUUID(), input)
+        const now = Date.now()
+        const runUntil = new Date(Math.min(now + config.callbackMs, run.deadline.getTime() - 3000))
+        const waitingUntil = new Date(runUntil.getTime() - 5000)
+        const child = await jobs.enqueueAgent(tx, run.session.ownerId, randomUUID(), input, { waitingUntil, runUntil })
         await tx.agentStep.create({ data: { runId: run.id, key: 'model:' + key.data, kind: 'MODEL',
           name: config.model.name, version: 1, fingerprint: hash, state: 'QUEUED', jobId: child.id } })
         await tx.agentRun.update({ where: { id: run.id }, data: {
@@ -158,6 +172,7 @@ export function createAgentGateway(db: Database, config: AgentConfig | null, req
       }))
       let row = job
       let length = 0
+      let keepaliveAt = Date.now() + 5000
       const created = Math.floor(job.createdAt.getTime() / 1000)
       function frame(choices: object[], extra?: object) {
         return res.write('data: ' + JSON.stringify({ id: completion, object: 'chat.completion.chunk',
@@ -168,8 +183,9 @@ export function createAgentGateway(db: Database, config: AgentConfig | null, req
         res.flushHeaders()
         frame([{ index: 0, delta: { role: 'assistant' }, finish_reason: null }])
       }
-      const deadline = Date.now() + config.timeoutMs
-      while (!res.destroyed && Date.now() < deadline) {
+      const deadline = job.runUntil?.getTime() ?? job.createdAt.getTime() + config.callbackMs
+      while (!res.destroyed) {
+        if (row.status !== 'SUCCEEDED' && terminal(row.status)) throw modelFailure(row.reason)
         await authorized(runId.data, callbackToken, db)
         if (row.status === 'SUCCEEDED') {
           const calls = toolCalls(row)
@@ -188,7 +204,20 @@ export function createAgentGateway(db: Database, config: AgentConfig | null, req
           }
           return
         }
-        if (terminal(row.status)) throw new ApiError(502, 'AGENT_MODEL_FAILED', 'The scheduled model request failed.')
+        const now = Date.now()
+        if (now >= row.waitingUntil.getTime() && (row.status === 'QUEUED' || row.status === 'WAITING_RESOURCES')) {
+          await jobs.expire()
+          row = await db.inferenceJob.findUniqueOrThrow({ where: { id: job.id } })
+          continue
+        }
+        if (now >= deadline) throw modelFailure('AGENT_CALLBACK_TIMEOUT')
+        if (data.stream && now >= keepaliveAt) {
+          if (!res.write(': keepalive\n\n')) {
+            res.end()
+            return
+          }
+          keepaliveAt = now + 5000
+        }
         if (data.stream && row.text && row.text.length > length) {
           if (!frame([{ index: 0, delta: { content: row.text.slice(length) }, finish_reason: null }])) {
             res.end()
@@ -199,10 +228,12 @@ export function createAgentGateway(db: Database, config: AgentConfig | null, req
         await wait(300, undefined, { signal: abort.signal })
         row = await db.inferenceJob.findUniqueOrThrow({ where: { id: job.id } })
       }
-      if (!res.destroyed) throw new ApiError(504, 'AGENT_MODEL_TIMEOUT', 'The scheduled model request timed out.')
     } catch (error) {
       if (!res.destroyed && !res.headersSent) throw error
-      if (!res.destroyed) res.end('data: {"error":{"message":"The scheduled model request stopped.","code":"agent_model_failed"}}\n\n')
+      if (!res.destroyed) res.end('data: ' + JSON.stringify({ error: {
+        message: 'The scheduled model request stopped.',
+        code: error instanceof ApiError ? error.code.toLowerCase() : 'agent_model_failed',
+      } }) + '\n\n')
     } finally {
       callbacks--
     }

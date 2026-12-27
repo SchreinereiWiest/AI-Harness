@@ -200,13 +200,17 @@ test('registry API serves several nodes, separates GPU failures, and restricts w
   assert.ok(databaseUrl)
   const fixture = await mock(t)
   const db = createDatabase(databaseUrl)
+  const inferenceUrl = 'https://inference.example.test'
   const configuration = readComputeConfig({
     COMPUTE_TARGETS: JSON.stringify([
       ...['primary', 'secondary', 'offline'].map((name) => ({
         service: 'ollama', url: fixture.url(name), addresses: [fixture.ip],
       })),
       { service: 'telemetry', url: fixture.url('gpu'), addresses: [fixture.ip] },
+      { service: 'inference', url: inferenceUrl, addresses: [fixture.ip], tokenEnv: 'COMPUTE_SECRET_TEST',
+        ollamaResidency: { inventoryUrl: fixture.url('primary'), version: '0.40.3' } },
     ]),
+    COMPUTE_SECRET_TEST: 'synthetic-inference',
     COMPUTE_TIMEOUT_MS: '500',
     COMPUTE_GPU_POLL_MS: '3000',
   })
@@ -292,6 +296,20 @@ test('registry API serves several nodes, separates GPU failures, and restricts w
   assert.equal(current.gpuState, 'available')
   assert.equal(current.ollama.state, 'reachable')
   assert.ok(!('ollamaUrl' in current) && !('telemetryUrl' in current))
+  const managed = { ...input, inference: {
+    url: inferenceUrl, enabled: true, drain: false, slots: 1, reserveMiB: 1024,
+    models: [{ name: catalog.models[0].name, kinds: ['CHAT'], maxContext: 4096, memoryMiB: 5500 }],
+    residency: { mode: 'BOUNDED_TTL', keepAliveSeconds: 10, modelSlots: 1 },
+  } }
+  const primaryPath = `/compute/nodes/${primary.id}`
+  assert.equal((await write(primaryPath, managed, user, 'PUT')).status, 403)
+  assert.equal((await write(primaryPath, { ...managed, ollamaUrl: fixture.url('secondary') }, admin, 'PUT')).status, 422)
+  const approved = await write(primaryPath, managed, admin, 'PUT')
+  assert.equal(approved.status, 200)
+  assert.deepEqual((await approved.json()).inference.residency, managed.inference.residency)
+  const overview = await (await get('/inference/overview', admin)).json()
+  assert.equal(overview.nodes.find((node: { id: string }) => node.id === primary.id).reason, 'RESIDENCY_UNSUPPORTED')
+  assert.equal((await write('/compute/nodes', managed, admin)).status, 409)
   await findStatus(secondary.id, (node) => node.ollama.state === 'reachable', admin)
   const unavailable = await findStatus(offline.id, (node) => node.ollama.state === 'unreachable', admin)
   assert.equal(unavailable.backendVersion, null)

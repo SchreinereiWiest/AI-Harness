@@ -47,6 +47,7 @@ class FakeChild:
     def __init__(self, runtime):
         self.runtime = runtime
         self.path = None
+        self.closed = False
 
     async def json(self, method, path, **_kwargs):
         self.path = path
@@ -63,7 +64,7 @@ class FakeChild:
         return EmptyStream()
 
     async def close(self):
-        pass
+        self.closed = True
 
 
 class EmptyStream:
@@ -255,6 +256,27 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
                 response = await client.get("/v1/capabilities", headers={"Authorization": "Bearer " + TOKEN})
                 self.assertNotIn("harness_bridge", await response.json())
                 self.assertEqual((await client.get("/ready")).status, 503)
+
+    async def test_deadline_is_reported_after_the_run_process_closes(self):
+        with tempfile.TemporaryDirectory() as path:
+            cfg = settings(Path(path))
+            runtime = FakeRuntime()
+            adapter = RunAdapter(cfg, runtime, ModelGateway(cfg, CALLBACK, None), TOKEN, Ledger(cfg.state), verified=True)
+            auth = {"Authorization": "Bearer " + TOKEN}
+            async with TestClient(TestServer(adapter.mount())) as client:
+                discovery = await client.get("/v1/capabilities", headers=auth)
+                self.assertEqual((await discovery.json())["harness_bridge"]["run_timeout_seconds"], cfg.timeout)
+                submit = await client.post("/v1/runs", json={"input": "Fixture"}, headers=auth | {
+                    "Idempotency-Key": str(uuid.uuid4()), "X-Harness-Delegation": PROOF,
+                })
+                self.assertEqual(submit.status, 202)
+                run, binding, child = adapter.active
+                binding.expires = time.monotonic() - 1
+                await asyncio.wait_for(adapter.observer, timeout=3)
+                self.assertTrue(child.closed)
+                self.assertFalse(binding.proof)
+                status = await client.get(f"/v1/runs/{run.native_id}", headers=auth)
+                self.assertEqual(await status.json(), {"run_id": run.native_id, "status": "failed", "reason": "run_deadline"})
 
 
 @unittest.skipUnless(os.environ.get("HARNESS_TEST_CLOSURE"), "requires pinned Nix closure and Bubblewrap")

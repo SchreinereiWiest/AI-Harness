@@ -12,11 +12,13 @@ const runtimeSchema = z.strictObject({
   context: z.number().int().min(1024).max(65536),
   output: z.number().int().min(64).max(2048),
   timeoutMs: z.number().int().min(30000).max(900000).default(180000),
+  callbackMs: z.number().int().min(10000).max(895000).optional(),
   modelCalls: z.number().int().min(1).max(12).default(6),
   toolCalls: z.number().int().min(0).max(8).default(0),
   tools: z.array(z.enum(['demo_status', 'demo_draft'])).max(2).default([]),
   thinking: z.boolean().default(false),
-}).refine((value) => value.output < value.context && new Set(value.tools).size === value.tools.length &&
+}).refine((value) => value.output < value.context && (!value.callbackMs || value.callbackMs <= value.timeoutMs - 5000) &&
+  new Set(value.tools).size === value.tools.length &&
   Boolean(value.tools.length) === Boolean(value.toolCalls))
 
 export function readAgentsConfig(policy: TargetPolicy, env: NodeJS.ProcessEnv = process.env) {
@@ -32,7 +34,8 @@ export function readAgentsConfig(policy: TargetPolicy, env: NodeJS.ProcessEnv = 
     const signature = createHash('sha256').update(JSON.stringify(profile)).digest('hex')
     const tlsProxyIps = z.array(z.string().refine((value) => isIP(value) !== 0)).max(32)
       .parse(env.AGENT_GATEWAY_PROXY_IPS?.split(',').map((value) => value.trim()).filter(Boolean) ?? [])
-    return { ...profile, gatewayToken, signingKey, signature, tlsProxyIps }
+    return { ...profile, callbackMs: profile.callbackMs ?? Math.min(150000, profile.timeoutMs - 5000),
+      gatewayToken, signingKey, signature, tlsProxyIps }
   } catch {
     // Private URLs und Zugangsdaten bleiben im Prozess.
     throw new Error('Invalid configuration: AGENT_RUNTIME, AGENT_GATEWAY_TOKEN, AGENT_DELEGATION_KEY or AGENT_GATEWAY_PROXY_IPS')

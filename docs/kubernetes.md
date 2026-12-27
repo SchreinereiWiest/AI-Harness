@@ -235,6 +235,7 @@ Unter **Integrationen** die Compute-Node mit freigegebener Ollama- und Telemetri
       "context": 65536,
       "output": 256,
       "timeoutMs": 180000,
+      "callbackMs": 150000,
       "modelCalls": 6,
       "toolCalls": 0,
       "tools": [],
@@ -253,6 +254,13 @@ kubectl -n traefik get pods -l app.kubernetes.io/name=traefik -o wide
 
 ## 7. Updates, Diagnose und Rollback
 
+Für M2.2 die folgende Reihenfolge verwenden.
+
+1. Neue Einreichungen für die betroffenen Nodes pausieren und laufende Inferenz- und Agent-Aufträge abschließen lassen. Bestehende gehaltene Claims über die Betreiber-Reconciliation prüfen. PostgreSQL sichern und alte Worker stoppen, bevor die neue Residency-Policy freigegeben wird.
+2. Den neuen Node-Adapter über die vorhandene Nix-Flake und deploy-rs bereitstellen. Seine Laufzeitgrenze in Sekunden muss mindestens dem Harness-`timeoutMs` entsprechen. Für den bestehenden Inferenz-Proxy die Headerfrist mit `INFERENCE_HEADER_MS` abstimmen. Die Ollama- und GPU-Endpunkte müssen aktuelle Messungen liefern. [Node-Aktivierung](ai-node.md) · [Ollama-Bindung](../README.md#automatische-modellwechsel)
+3. Migration, API und Worker mit dem vorhandenen GHCR-/Flux-Verfahren bereitstellen. Im privaten Overlay `ollamaResidency` nur für die geprüfte Inferenz-/Inventar-Kombination ergänzen und API und Worker mit derselben Konfiguration starten. Die Policy in **Integrationen** erst dann aktivieren, wenn alle Worker dieselbe Version verwenden. Nach Verbindungsprüfung den Drain aufheben und die [A→B→A-Abnahme](../README.md#abnahme-mit-testdaten) ausführen.
+4. Für den Rückweg die Node in Drain setzen, laufende Aufträge und gehaltene Claims prüfen und die Policy auf `UNMANAGED` zurückstellen. Dann den vorherigen kompatiblen Image- und Overlay-Stand sowie bei Bedarf die vorige NixOS-Generation aktivieren. Die additiven Datenbankfelder und die Migration im Schema belassen. Vor erneuter Freigabe den Agent-Bridge-Pin und Modellbestand prüfen.
+
 - Vor einem Release laufende Agent- und Inferenzaufträge abarbeiten lassen. PostgreSQL sichern und die Migrationskompatibilität prüfen. Mit dem neuen Backend-Image zuerst die Migration und API, anschließend den Worker prüfen. Fest referenzierte ältere Images und das zugehörige Overlay für den Rückweg aufbewahren.
 - Bei einem fehlgeschlagenen GitOps-Release den vorigen kompatiblen Stand von Images, ConfigMap und Secrets im verwalteten Overlay aktivieren. Ein Kubernetes-Rollback setzt weder Prisma-Migrationen noch PostgreSQL-Daten zurück. Bei inkompatiblem Schema die Wiederherstellung aus dem geprüften Backup einplanen. Den kompatiblen Node-Bridge-Pin mit berücksichtigen.
 - DB-Sicherung, Runtime- und Migrationsrollen, versiegelte Dateien und die zum Entsiegeln erforderliche Controllersicherung getrennt verwalten. Nach einem Clusterwechsel neue Secrets versiegeln oder den Controller über dessen vorgesehenen Wiederherstellungsweg restaurieren.
@@ -266,3 +274,5 @@ kubectl -n traefik get pods -l app.kubernetes.io/name=traefik -o wide
 | `AGENT_DELEGATION_DENIED` bei einem echten Callback | Direkten Traefik-Peer, Forwarded-Proto, Gateway-Token, Deployment-Stand von API und Worker, aktive Run-Delegation und Budget prüfen. Ohne Credentials ist dieser Fehler beim Preflight vorgesehen. |
 | `bridge_unverified` oder Hermes wird nicht angeboten | 8643, CA, Bearer, `/ready`, Bridge-Pin, Textfreigabe und erneute Verbindungsprüfung unter **Integrationen** prüfen. |
 | M2 wartet auf Ressourcen | Digest, installierten Modellbestand, frische GPU-Metriken, VRAM-Richtlinie, Drain und konkurrierende Ollama- oder ComfyUI-Last prüfen. |
+| `RESIDENCY_UNSUPPORTED` | `/api/version`, die dafür geprüfte Version in `ollamaResidency` und die Zuordnung zum lesenden Inventar-Endpunkt vergleichen. |
+| `MODEL_RELEASE_UNCONFIRMED` | Prüfen, ob ein weiterer Client den Runner verwendet oder dessen Frist erneuert. Inventar und GPU-Messungen vergleichen. |

@@ -53,7 +53,9 @@ model ComputeNode {
   inferenceSlots Int @default(1)
   inferenceReserveMiB Int @default(1024)
   inferenceModels Json @default("[]")
+  inferenceResidency Json @default("{\"mode\":\"UNMANAGED\"}")
   inferenceJobs InferenceJob[]
+  modelSwitch InferenceModelSwitch?
   createdAt    DateTime       @default(now())
   updatedAt    DateTime       @updatedAt
 }
@@ -107,6 +109,7 @@ model InferenceJob {
   revision       Int              @default(0)
   createdAt      DateTime         @default(now())
   waitingUntil   DateTime
+  runUntil       DateTime?
   nextCheckAt    DateTime         @default(now())
   startedAt      DateTime?
   firstOutputAt  DateTime?
@@ -119,13 +122,26 @@ model InferenceJob {
   held           Boolean          @default(false)
   agentStep      AgentStep?
   conversationTurn ConversationTurn?
+  modelSwitch    InferenceModelSwitch?
 
   @@unique([ownerId, idempotencyKey])
   @@index([ownerId, createdAt])
   @@index([status, nextCheckAt])
   @@index([status, leaseUntil])
   @@index([nodeId, status])
+  @@index([nodeId, finishedAt])
   @@index([payloadUntil])
+}
+
+model InferenceModelSwitch {
+  nodeId      String   @id @db.Uuid
+  node        ComputeNode @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+  jobId       String   @unique @db.Uuid
+  job         InferenceJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  nodeVersion DateTime
+  requestedAt DateTime
+  residentModels String[]
+  releaseObservedAt DateTime?
 }
 
 enum AgentStatus {

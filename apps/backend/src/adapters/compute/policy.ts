@@ -8,7 +8,11 @@ const ruleSchema = z.strictObject({
   url: z.string().max(512),
   addresses: z.array(z.string()).min(1).max(16),
   tokenEnv: z.string().regex(/^COMPUTE_SECRET_[A-Z0-9_]+$/).optional(),
-})
+  ollamaResidency: z.strictObject({
+    inventoryUrl: z.string().max(512),
+    version: z.string().regex(/^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/).max(128),
+  }).optional(),
+}).refine((rule) => !rule.ollamaResidency || rule.service === 'inference')
 
 function ipType(address: string) {
   return isIP(address) === 6 ? 'ipv6' : 'ipv4'
@@ -61,7 +65,7 @@ function deniedList(additional: string[]) {
 
 export function createTargetPolicy(raw: unknown, additionalDenied: string[], env: NodeJS.ProcessEnv) {
   const denied = deniedList(additionalDenied)
-  const rules = new Map<string, { addresses: BlockList; token?: string }>()
+  const rules = new Map<string, { addresses: BlockList; token?: string; residency?: { inventoryUrl: string; version: string } }>()
 
   function permitsAddress(address: string) {
     // Mapped Adressen und lokale Dienste bleiben auch bei expliziten Freigaben ausgeschlossen.
@@ -93,7 +97,19 @@ export function createTargetPolicy(raw: unknown, additionalDenied: string[], env
     }
     const key = `${rule.service}:${target.key}`
     if (rules.has(key)) throw new Error('Duplicate target')
-    rules.set(key, { addresses, token })
+    const inventory = rule.ollamaResidency && parseBaseUrl(rule.ollamaResidency.inventoryUrl, 'ollama')
+    if (rule.ollamaResidency && !inventory) throw new Error('Invalid Ollama inventory binding')
+    rules.set(key, { addresses, token, ...(inventory && rule.ollamaResidency
+      ? { residency: { inventoryUrl: inventory.key, version: rule.ollamaResidency.version } } : {}) })
+  }
+
+  const managedInventories = new Set<string>()
+  for (const { residency } of rules.values()) {
+    if (!residency) continue
+    if (!rules.has(`ollama:${residency.inventoryUrl}`) || managedInventories.has(residency.inventoryUrl)) {
+      throw new Error('Ollama residency requires a unique approved inventory binding')
+    }
+    managedInventories.add(residency.inventoryUrl)
   }
 
   function ruleFor(service: TargetService, value: string) {
@@ -107,6 +123,10 @@ export function createTargetPolicy(raw: unknown, additionalDenied: string[], env
       return ruleFor(service, value)?.key ?? null
     },
     ruleFor,
+    ollamaResidency(inferenceUrl: string, inventoryUrl: string) {
+      const residency = ruleFor('inference', inferenceUrl)?.residency
+      return residency?.inventoryUrl === ruleFor('ollama', inventoryUrl)?.key ? residency : undefined
+    },
     permitsAddress(address: string, approved: BlockList) {
       return permitsAddress(address) && approved.check(address, ipType(address))
     },

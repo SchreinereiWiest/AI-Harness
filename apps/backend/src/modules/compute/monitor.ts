@@ -158,13 +158,26 @@ export function createComputeMonitor(
       await Promise.all([registryRead, ...inFlight])
     },
     register,
-    check(node: RegisteredNode) {
+    check(node: RegisteredNode, minInterval = 3000) {
       const entry = register(node)
       const now = Date.now()
       // Wiederholte Anfragen und gezielte Checks teilen den laufenden Polling-Durchgang.
-      if ((entry.version.checkedAt ?? 0) <= now - 3000) entry.ollamaJob.dueAt = Math.min(entry.ollamaJob.dueAt, now)
-      if ((entry.telemetry.checkedAt ?? 0) <= now - 3000) entry.telemetryJob.dueAt = Math.min(entry.telemetryJob.dueAt, now)
+      if ((!entry.ollamaJob.failures || minInterval === 3000) &&
+          (entry.running.checkedAt ?? entry.version.checkedAt ?? 0) <= now - minInterval) {
+        entry.ollamaJob.dueAt = Math.min(entry.ollamaJob.dueAt, now)
+      }
+      if ((!entry.telemetryJob.failures || minInterval === 3000) &&
+          (entry.telemetry.checkedAt ?? 0) <= now - minInterval) {
+        entry.telemetryJob.dueAt = Math.min(entry.telemetryJob.dueAt, now)
+      }
       pump()
+    },
+    inferenceObservation(node: RegisteredNode) {
+      const { running, telemetry, history } = current(node)
+      return {
+        runningFrom: running.sampledFrom ?? 0,
+        gpuFrom: Math.min(telemetry.sampledFrom ?? 0, Date.parse(history.measuredAt ?? '') || 0),
+      }
     },
     nodeStatus(node: RegisteredNode): ComputeNodeStatus {
       const entry = current(node)
