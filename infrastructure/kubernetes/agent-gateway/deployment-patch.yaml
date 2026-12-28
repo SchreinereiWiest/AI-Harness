@@ -1,0 +1,32 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-harness
+spec:
+  template:
+    spec:
+      securityContext:
+        fsGroup: 1000
+      volumes:
+        - name: agent-gateway-tls
+          secret:
+            secretName: ai-harness-agent-gateway-tls
+            defaultMode: 0440
+      containers:
+        - name: backend
+          ports:
+            - name: agent-https
+              containerPort: 5443
+          env:
+            - name: AGENT_GATEWAY_TLS_HOST
+              value: 0.0.0.0
+            - name: AGENT_GATEWAY_TLS_PORT
+              value: '5443'
+            - name: AGENT_GATEWAY_TLS_CERT_FILE
+              value: /run/harness/agent-gateway/tls.crt
+            - name: AGENT_GATEWAY_TLS_KEY_FILE
+              value: /run/harness/agent-gateway/tls.key
+          volumeMounts:
+            - name: agent-gateway-tls
+              mountPath: /run/harness/agent-gateway
+              readOnly: true

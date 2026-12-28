@@ -2,28 +2,27 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import type { AddressInfo } from 'node:net'
+import { createServer, type AddressInfo } from 'node:net'
 import { setTimeout as wait } from 'node:timers/promises'
 import { test } from 'node:test'
-import express from 'express'
 import type { InferenceRequest } from '@ai-harness/shared'
 import { createHermes, readHermesEvents, type Hermes } from '../src/adapters/compute/hermes.js'
 import { createTargetPolicy } from '../src/adapters/compute/policy.js'
 import { createTargetClient, type TargetClient } from '../src/adapters/compute/transport.js'
 import { createOllamaInference, readChat } from '../src/adapters/compute/inference.js'
 import { createDatabase } from '../src/db/client.js'
-import { createAuth } from '../src/modules/auth/router.js'
-import { createAuthRepository } from '../src/modules/auth/repository.js'
+import { startListeners } from '../src/http/listeners.js'
 import { hashPassword } from '../src/modules/auth/password.js'
-import { handleError } from '../src/http/errors.js'
 import { readAgentsConfig, delegation } from '../src/modules/agents/config.js'
-import { approveTool, createAgentGateway } from '../src/modules/agents/gateway.js'
+import { approveTool } from '../src/modules/agents/gateway.js'
 import { createAgentStore, runDetails, view } from '../src/modules/agents/store.js'
 import { createAgentWorker, handshake } from '../src/modules/agents/worker.js'
-import { createAgentsRouter } from '../src/modules/agents/router.js'
+import { readComputeConfig } from '../src/modules/compute/config.js'
+import { createCompute } from '../src/modules/compute/index.js'
 import { createJobStore, timeline } from '../src/modules/inference/store.js'
 import { readInferenceConfig, parseInferenceRequest } from '../src/modules/inference/validation.js'
 import { routeJob, type Snapshot } from '../src/modules/inference/routing.js'
+import { tlsFixture, tlsRequest } from './fixtures/gateway-tls.js'
 
 async function* bytes(...pieces: string[]) {
   for (const piece of pieces) yield Buffer.from(piece)
@@ -179,25 +178,32 @@ test('owned runs, recovery, cancellation, M2 callbacks and approval share durabl
     cancel: async () => true,
   }
   const worker = createAgentWorker(db, config, runtime, jobs, 1)
-  const app = express()
   const origin = 'http://harness.example.test'
-  const auth = createAuth({ NODE_ENV: 'test', HOST: '127.0.0.1', PORT: 5100, APP_ORIGIN: origin,
-    DATABASE_URL: testDatabase, SESSION_TTL_HOURS: 1 }, createAuthRepository(db))
-  app.use('/auth', auth.router)
-  app.use('/agents', createAgentsRouter(db, auth, config, runtime, 1, origin, () => false))
-  app.use('/gateway', createAgentGateway(db, config, false))
-  app.use(handleError)
-  const server = app.listen(0, '127.0.0.1')
-  await once(server, 'listening')
+  let listeners: Awaited<ReturnType<typeof startListeners>> | undefined
   t.after(async () => {
-    server.closeAllConnections()
-    await new Promise<void>((resolve) => server.close(() => resolve()))
+    await listeners?.close()
     await db.user.deleteMany({ where: { id: { in: [owner.id, stranger.id] } } })
     await db.computeNode.delete({ where: { id: node.id } })
     await db.$disconnect()
     await secondDb.$disconnect()
   })
-  const base = 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/gateway'
+  const tls = await tlsFixture(t)
+  await tls.publish(await tls.issue())
+  const reserved = createServer()
+  await once(reserved.listen(0, '127.0.0.1'), 'listening')
+  const gatewayPort = (reserved.address() as AddressInfo).port
+  await new Promise<void>((resolve) => reserved.close(() => resolve()))
+  const compute = createCompute(db, readComputeConfig({ ...env, COMPUTE_TARGETS: JSON.stringify([rule]) }))
+  listeners = await startListeners({ NODE_ENV: 'test', HOST: '127.0.0.1', PORT: 0, APP_ORIGIN: origin,
+    DATABASE_URL: testDatabase, SESSION_TTL_HOURS: 1 }, db, compute, {
+    ...env, AGENT_GATEWAY_TLS_HOST: '127.0.0.1', AGENT_GATEWAY_TLS_PORT: String(gatewayPort),
+    AGENT_GATEWAY_TLS_CERT_FILE: tls.certFile, AGENT_GATEWAY_TLS_KEY_FILE: tls.keyFile,
+  })
+  const peers = new Set<string | undefined>()
+  assert.ok(listeners.gateway)
+  listeners.gateway.on('request', (req) => peers.add(req.socket.remoteAddress))
+  const base = 'http://127.0.0.1:' + (listeners.api.address() as AddressInfo).port + '/api'
+
   const key = randomUUID()
   const [a, replay] = await Promise.all([store.enqueue(owner.id, key, { text: 'Fixture prompt' }),
     store.enqueue(owner.id, key, { text: 'Fixture prompt' })])
@@ -220,15 +226,45 @@ test('owned runs, recovery, cancellation, M2 callbacks and approval share durabl
   const actor = first.session.ownerId
   assert.equal(await db.inferenceJob.count({ where: { ownerId: { in: [owner.id, stranger.id] } } }), 0)
 
-  function request(path: string, value: object, idem: string, proof = delegation(config, first.id, actor, first.deadline),
-    parent = first.id) {
-    return fetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json',
+  async function request(path: string, value: object, idem: string, proof = delegation(config, first.id, actor, first.deadline),
+    parent = first.id, localAddress = '127.0.0.1', headers: Record<string, string> = {}) {
+    const { response } = await tlsRequest(gatewayPort, '/api/agent-gateway' + path, tls.ca, {
+      localAddress, method: 'POST', headers: { 'Content-Type': 'application/json',
       Authorization: 'Bearer ' + config.gatewayToken, 'X-Harness-Run': parent,
-      'X-Harness-Delegation': proof, 'Idempotency-Key': idem }, body: JSON.stringify(value) })
+      'X-Harness-Delegation': proof, 'Idempotency-Key': idem, ...headers }, body: JSON.stringify(value),
+    })
+    return response
   }
   const modelInput = { model: config.alias, messages: [{ role: 'user', content: 'Fixture' }], max_tokens: 128,
     tools: [{ type: 'function', function: { name: 'demo_draft' } }] }
-  assert.equal((await request('/v1/chat/completions', modelInput, 'call-a', 'x'.repeat(64))).status, 403)
+  const chat = '/v1/chat/completions'
+  async function assertDenied(callback: Promise<Response>) {
+    const response = await callback
+    assert.equal(response.status, 403)
+    assert.equal((await response.json()).error.code, 'AGENT_DELEGATION_DENIED')
+  }
+  const expired = new Date(Date.now() - 1000)
+  await db.agentRun.update({ where: { id: first.id }, data: { deadline: expired } })
+  await assertDenied(request(chat, modelInput, 'expired', delegation(config, first.id, actor, expired)))
+  await db.agentRun.update({ where: { id: first.id }, data: { deadline: first.deadline } })
+  await assertDenied(request(chat, modelInput, 'revoked', delegation(config, bad.id, bad.session.ownerId, bad.deadline), bad.id))
+  await assertDenied(request(chat, modelInput, 'foreign', delegation(config, bad.id, bad.session.ownerId, bad.deadline)))
+  await assertDenied(request(chat, modelInput, 'call-a', 'x'.repeat(64)))
+  await assertDenied(request(chat, modelInput, 'no-proof', ''))
+  await assertDenied(request(chat, modelInput, 'no-bearer', undefined, first.id, '127.0.0.1', { Authorization: '' }))
+  await assertDenied(request(chat, modelInput, 'forged', undefined, first.id, '127.0.0.1', {
+    Authorization: 'Bearer ' + 'c'.repeat(64), 'X-Forwarded-Proto': 'https', 'X-Forwarded-For': '192.0.2.41',
+  }))
+  await assertDenied(request(chat, modelInput, 'browser', undefined, first.id, '127.0.0.1', { Cookie: '' }))
+  await assertDenied(request(chat, modelInput, 'browser', undefined, first.id, '127.0.0.1', { Origin: '' }))
+  const viaPublic = await fetch(base + '/agent-gateway' + chat, { method: 'POST', headers: {
+    'Content-Type': 'application/json', Authorization: 'Bearer ' + config.gatewayToken, 'X-Harness-Run': first.id,
+    'X-Harness-Delegation': delegation(config, first.id, actor, first.deadline), 'Idempotency-Key': 'call-a',
+    'X-Forwarded-Proto': 'https',
+  }, body: JSON.stringify(modelInput) })
+  assert.equal(viaPublic.status, 404)
+  assert.equal(await db.agentStep.count({ where: { runId: { in: [first.id, bad.id] } } }), 0)
+  assert.equal(await db.inferenceJob.count({ where: { ownerId: { in: [owner.id, stranger.id] } } }), 0)
   assert.equal((await request('/v1/chat/completions', { ...modelInput, keep_alive: -1 }, 'inject-residency')).status, 400)
 
   const reachable = { state: 'reachable', stale: false }
@@ -349,8 +385,14 @@ test('owned runs, recovery, cancellation, M2 callbacks and approval share durabl
   const response = await result
   assert.equal(response.status, 200)
   assert.equal((await response.json()).choices[0].finish_reason, 'tool_calls')
-  assert.equal((await request('/v1/chat/completions', modelInput, 'call-a')).status, 200)
+  const moved = await request(chat, modelInput, 'call-a', undefined, first.id, '127.0.0.2', {
+    'X-Forwarded-Proto': 'http',
+  })
+  assert.equal(moved.status, 200)
+  assert.equal((await moved.json()).choices[0].finish_reason, 'tool_calls')
+  assert.deepEqual(peers, new Set(['127.0.0.1', '127.0.0.2']))
   assert.equal(await db.agentStep.count({ where: { runId: first.id, kind: 'MODEL' } }), 1)
+  assert.equal(await db.inferenceJob.count({ where: { agentStep: { runId: first.id } } }), 1)
   const args = { reference: 'demo-a' }
   const pending = await request('/tools/demo_draft', args, callId)
   assert.equal(pending.status, 202)
@@ -379,12 +421,12 @@ test('owned runs, recovery, cancellation, M2 callbacks and approval share durabl
   assert.equal(final.output, succeeded.output)
   assert.equal(view(final, bad.session.ownerId).steps[1].arguments, undefined)
   async function signIn(email: string) {
-    const response = await fetch(base.replace('/gateway', '/auth/login'), { method: 'POST',
+    const response = await fetch(base + '/auth/login', { method: 'POST',
       headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password }) })
     assert.equal(response.status, 200)
     return response.headers.get('Set-Cookie')!.split(';')[0]
   }
-  const browser = base.replace('/gateway', '/agents/runs/') + final.id
+  const browser = base + '/agents/runs/' + final.id
   const authorized = await signIn(actor === owner.id ? owner.email : stranger.email)
   const unauthorized = await signIn(actor === owner.id ? stranger.email : owner.email)
   assert.equal((await fetch(browser, { headers: { Cookie: unauthorized } })).status, 404)
@@ -449,4 +491,16 @@ test('owned runs, recovery, cancellation, M2 callbacks and approval share durabl
   await worker.once()
   assert.equal((await store.owned(lost.id, actor))?.status, 'INTERRUPTED')
   assert.equal(submits, 4)
+
+  const draining = await store.enqueue(actor, randomUUID(), { text: 'Listener shutdown fixture' })
+  await worker.once()
+  const liveCallback = await request(chat, { ...modelInput, stream: true }, 'call-drain',
+    delegation(config, draining.id, actor, draining.deadline), draining.id)
+  assert.equal(liveCallback.status, 200)
+  assert.match(liveCallback.headers.get('content-type')!, /^text\/event-stream/)
+  const closing = listeners.close()
+  assert.match(await liveCallback.text(), /agent_gateway_unavailable/)
+  await closing
+  const pendingJob = await db.inferenceJob.findFirstOrThrow({ where: { agentStep: { runId: draining.id } } })
+  assert.ok(['QUEUED', 'WAITING_RESOURCES'].includes(pendingJob.status))
 })

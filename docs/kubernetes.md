@@ -115,24 +115,14 @@ data:
 
 | Regel am HTTPS-Gateway | Ziel und Schutz |
 | --- | --- |
-| `/api/agent-gateway/` | Service-Port 5100. Eigene Traefik-Quellenregel für die tatsächlich ankommende Relay-Quelladresse der AI-Node. Schreibweise und Routing-Priorität so wählen, dass Varianten dieser Route ebenfalls die Quellenregel treffen. |
-| `/api` und Unterpfade | Service-Port 5100. API-Pfade und Stream unverändert weiterleiten. |
+| `/api` und Unterpfade | Service-Port 5100. API-Pfade und Stream unverändert weiterleiten. Der Benutzer-Listener beantwortet Aufrufe unter `/api/agent-gateway` mit 404. |
 | `/` | Service-Port 80 zum Frontend auf Container-Port 8080. |
 
-Den Gateway-Listener und das TLS-Zertifikat mit dem Host aus `APP_ORIGIN` verbinden. Der Callback muss über `X-Forwarded-Proto: https` vom vertrauenswürdigen Proxy erkennbar sein. NetworkPolicies erlauben Traefik die vorgesehenen App-Ports, Backend und Worker den PostgreSQL-Port, gegebenenfalls Cluster-DNS und die vier Compute-Zielports. Die App-Pods brauchen kein GPU-Gerät. Auf der AI-Node zählt für die Caddy-Allowlist die dort beobachtete Egress-Quelladresse des Kubernetes-Verkehrs. [Kubernetes NetworkPolicies](https://kubernetes.io/docs/concepts/services-networking/network-policies/)
+Den öffentlichen Gateway-Listener und sein TLS-Zertifikat mit dem Host aus `APP_ORIGIN` verbinden. Für Agenten zusätzlich den [internen S2S-Listener](#s2s-callback-über-tls-passthrough) einrichten. NetworkPolicies erlauben Traefik die vorgesehenen App-Ports, Backend und Worker den PostgreSQL-Port, gegebenenfalls Cluster-DNS und die vier Compute-Zielports. Die App-Pods brauchen kein GPU-Gerät. Auf der AI-Node zählt für die Caddy-Allowlist die dort beobachtete Egress-Quelladresse des Kubernetes-Verkehrs. [Kubernetes NetworkPolicies](https://kubernetes.io/docs/concepts/services-networking/network-policies/)
 
-Dieses Beispiel für `gateway.yaml` verwendet einen bereits vorhandenen HTTPS-Listener `harness-https` auf dem Gateway `apps` im Namespace `traefik`. Dessen `allowedRoutes` muss den Harness-Namespace erlauben und das Zertifikat für den konfigurierten Host bereitstellen. Setze `sourceRange` auf die tatsächliche Relay-Quelladresse.
+Dieses Beispiel für die öffentliche Route verwendet den vorhandenen HTTPS-Listener `harness-https` auf dem Gateway `apps` im Namespace `traefik`. Dessen `allowedRoutes` muss den Harness-Namespace erlauben und das Zertifikat für den konfigurierten Host bereitstellen.
 
 ```yaml
-apiVersion: traefik.io/v1alpha1
-kind: Middleware
-metadata:
-  name: ai-harness-agent-gateway-source
-spec:
-  ipAllowList:
-    sourceRange:
-      - 192.0.2.30/32
----
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
@@ -145,19 +135,6 @@ spec:
   hostnames:
     - harness.example.test
   rules:
-    - matches:
-        - path:
-            type: RegularExpression
-            value: '(?i)^/api/agent-gateway(/|$)'
-      filters:
-        - type: ExtensionRef
-          extensionRef:
-            group: traefik.io
-            kind: Middleware
-            name: ai-harness-agent-gateway-source
-      backendRefs:
-        - name: ai-harness
-          port: 5100
     - matches:
         - path: {type: PathPrefix, value: /api}
       backendRefs:
@@ -201,7 +178,7 @@ curl -fsS https://harness.example.test/api/health
 curl -fsS https://harness.example.test/api/ready
 ```
 
-Der Init-Container soll erfolgreich beendet sein. Backend, Frontend und Worker sollen bereit sein. Die Gateway-Route soll angenommen sein und ihre Referenzen auflösen. `/api/ready` bestätigt Datenbank und Schema. Für die Erstanmeldung lässt sich ein Konto im produktiven Backend-Image anlegen. `BOOTSTRAP_ADMIN` bleibt dabei auf `"false"`.
+Der Init-Container soll erfolgreich beendet sein. Backend, Frontend und Worker sollen bereit sein. Die Gateway-Route soll angenommen sein und ihre Referenzen auflösen. `/api/ready` prüft Datenbank und Schema sowie bei aktiviertem Agent-Laufprofil den gebundenen TLS-Listener mit aktuell gültigem Zertifikat. Für die Erstanmeldung lässt sich ein Konto im produktiven Backend-Image anlegen. `BOOTSTRAP_ADMIN` bleibt dabei auf `"false"`.
 
 ```bash
 read -rs -p 'Passwort für das Administratorkonto: ' harness_admin_password
@@ -217,10 +194,9 @@ Unter **Integrationen** die Compute-Node mit freigegebener Ollama- und Telemetri
 ## 6. Agent-Laufprofil und Abnahme
 
 1. Das installierte Ollama-Modell im Inventar auswählen. In der M2-Richtlinie der Compute-Node `agent: true`, `kinds: ["CHAT"]`, den exakten Digest, den vorgesehenen Kontext und den gemessenen `memoryMiB`-Bedarf setzen. Die Node muss aktiviert und ihr Inferenzmodus außerhalb des Drain-Zustands sein. UUID erst nach der Registrierung im Ziel-Harness übernehmen. Für das Beispiel muss das Modell 65.536 Kontexttokens unterstützen und in den verfügbaren VRAM passen.
-2. Den `bridgePin` aus `/etc/harness-node-adapter-release.json` der installierten Node-Generation übernehmen. Die folgenden Felder unter `data` der ConfigMap ergänzen. Beispiel-UUID, Digest, Pin und Proxy-IP-Adressen ersetzen. `alias`, Kontext, Ausgabe, Laufzeit und Budgets mit der Node-Konfiguration abstimmen.
+2. Den `bridgePin` aus `/etc/harness-node-adapter-release.json` der installierten Node-Generation übernehmen oder aus den Build-Metadaten der bereitgestellten Generation lesen. Das folgende Feld unter `data` der ConfigMap ergänzen. Beispiel-UUID, Digest und Pin ersetzen. `alias`, Kontext, Ausgabe, Laufzeit und Budgets mit der Node-Konfiguration abstimmen.
 
 ```yaml
-  AGENT_GATEWAY_PROXY_IPS: "192.0.2.41,192.0.2.42"
   AGENT_RUNTIME: |
     {
       "url": "https://192.0.2.30:8643",
@@ -243,14 +219,48 @@ Unter **Integrationen** die Compute-Node mit freigegebener Ollama- und Telemetri
     }
 ```
 
-`AGENT_GATEWAY_PROXY_IPS` ist die kommagetrennte Liste der direkten TCP-Peers des Backends. Die Backend-Anwendung vergleicht sie mit `req.socket.remoteAddress`. Bei Traefik im Pod-Netz liefern die bereiten Pods die zu überprüfenden Kandidaten. Ermittle bei SNAT die tatsächlich am Backend beobachteten Adressen. LoadBalancer-VIP und Relay-Quelladresse haben eigene Aufgaben. Bei einem Traefik-Rollout oder Skalierung die Liste neu prüfen.
+3. Den S2S-Callback nach der folgenden Anleitung einrichten. API und Worker mit derselben Runtime-ConfigMap und kompatiblen Images starten. Änderungen an ConfigMap- oder Secret-Umgebungsvariablen werden bei einem kontrollierten Rollout übernommen. Zertifikatsupdates aus dem TLS-Secret-Volume werden im laufenden Betrieb geladen. [Kubernetes ConfigMaps](https://kubernetes.io/docs/concepts/configuration/configmap/)
+4. Nach [Umschaltung und Textfreigabe](ai-node.md#5-umschaltung-und-textfreigabe) Hermes unter **Integrationen** prüfen und aktivieren. Dann unter **Assistant → Agent** einen kurzen synthetischen Textauftrag starten. In **Aufgaben** den Agent-Run und den verknüpften M2-Kindauftrag bis zum Ergebnis verfolgen. GPU-Reservierung, SSE-Fortschritt, Wiederverbindung, wiederholte Einreichung mit identischem Idempotenzschlüssel und Abbruch getrennt prüfen. Für Textbetrieb sollen maximal sechs Modellaufrufe und keine Tool-Aufrufe erfasst sein.
 
-```bash
-kubectl -n traefik get pods -l app.kubernetes.io/name=traefik -o wide
+### S2S-Callback über TLS-Passthrough
+
+Für den privaten Standort-Overlay die [Kustomize-Komponente](../infrastructure/kubernetes/agent-gateway/kustomization.yaml) einbinden oder ihre Ressourcen übernehmen. Sie ergänzt das Deployment `ai-harness` um den Listener auf `5443/TCP`, einen separaten ClusterIP-Service, das cert-manager-Zertifikat, eine `TLSRoute` und eine NetworkPolicy. Hostname, Issuer, Gateway-Bezug und Label-Selektoren an den Standort anpassen. Nur der API-Container erhält das Secret als schreibgeschütztes Verzeichnis mit Gruppenzugriff für GID 1000. Das Volume braucht den vollständigen Secret-Mount ohne `subPath`. cert-manager schreibt den Server-Leaf und die Zwischenzertifikate in `tls.crt` sowie den passenden Schlüssel in `tls.key`. Das Relay vertraut der ausstellenden Root-CA über sein CA-Bundle. [cert-manager Certificate](https://cert-manager.io/docs/usage/certificate/) · [Kubernetes Secret-Volumes](https://kubernetes.io/docs/concepts/configuration/secret/#using-secrets-as-files-from-a-pod)
+
+`AGENT_RUNTIME` aktiviert den Listener. `AGENT_GATEWAY_TLS_HOST` und `AGENT_GATEWAY_TLS_PORT` verwenden standardmäßig `0.0.0.0` und `5443`. `AGENT_GATEWAY_TLS_CERT_FILE` und `AGENT_GATEWAY_TLS_KEY_FILE` brauchen absolute Pfade. Öffentlicher API-Port und Callback-Port müssen verschieden sein. Beim Start sind ein gültiger Zertifikatssatz und beide Ports Voraussetzung. Das Backend prüft die gemounteten Dateien alle fünf Sekunden. Fehlerhafte Updates lassen den bisherigen TLS-Kontext bis zum Ablauf gültig. Abgelaufenes Material setzt die Readiness auf 503 und sperrt neue Callbacks. Die Rotation übernimmt den neuen Kontext für neue Verbindungen. Laufende SSE-Verbindungen verwenden ihren bestehenden Kontext weiter. [Node.js TLS](https://nodejs.org/docs/latest-v24.x/api/tls.html#serversetsecurecontextoptions)
+
+Am **internen** Traefik-Gateway `internal-apps` im Namespace `traefik` dient der folgende Eintrag unter `spec.listeners` als Vorlage. Den Port zusätzlich im internen, für Traefik konfigurierten Entrypoint und LoadBalancer-Service freigeben. Traefik leitet anhand des SNI durch und sendet zum Backend den unveränderten TLS-Datenstrom. Das Backend benötigt den Port ohne PROXY-Protocol-Header.
+
+```yaml
+    - name: harness-agent-tls
+      port: 9443
+      protocol: TLS
+      hostname: agent-gateway.example.invalid
+      tls:
+        mode: Passthrough
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels:
+              kubernetes.io/metadata.name: ai-harness
+        kinds:
+          - kind: TLSRoute
 ```
 
-3. API und Worker mit der neuen ConfigMap starten. Der Name `ai-harness-config` ist stabil. Bei einer reinen Änderung der ConfigMap oder Secret-Umgebungsvariablen beide Deployments kontrolliert neu ausrollen. In Flux kann ein gewünschter Neustart als Änderung der Pod-Template-Annotation im Overlay geführt werden. Ohne GitOps-Controller lässt sich `kubectl -n "$namespace" rollout restart deployment/ai-harness deployment/ai-harness-worker` verwenden. [Kubernetes ConfigMaps](https://kubernetes.io/docs/concepts/configuration/configmap/)
-4. Nach [Umschaltung und Textfreigabe](ai-node.md#5-umschaltung-und-textfreigabe) Hermes unter **Integrationen** prüfen und aktivieren. Dann unter **Assistant → Agent** einen kurzen synthetischen Textauftrag starten. In **Aufgaben** den Agent-Run und den verknüpften M2-Kindauftrag bis zum Ergebnis verfolgen. GPU-Reservierung, SSE-Fortschritt, Wiederverbindung, wiederholte Einreichung mit identischem Idempotenzschlüssel und Abbruch getrennt prüfen. Für Textbetrieb sollen maximal sechs Modellaufrufe und keine Tool-Aufrufe erfasst sein.
+Die Vorlage verwendet `gateway.networking.k8s.io/v1` für `TLSRoute`. Vor dem Rollout Traefik-Imageversion, Gateway-Provider, RBAC und tatsächlich angebotene CRD-Versionen mit `kubectl api-resources --api-group=gateway.networking.k8s.io` und `kubectl get crd tlsroutes.gateway.networking.k8s.io -o yaml` prüfen. Ältere unterstützte Stände können die experimentelle CRD und eine entsprechende Provider-Option brauchen. Erst nach erfolgreichem Server-Dry-Run sowie `Accepted` und `ResolvedRefs` an der Route und `Programmed` am Gateway aktivieren. [Gateway API TLS](https://gateway-api.sigs.k8s.io/guides/user-guides/tls/) · [Traefik Gateway-Provider](https://doc.traefik.io/traefik/reference/install-configuration/providers/kubernetes/kubernetes-gateway/)
+
+Den Callback-DNS-Namen an eine **stabile, interne LoadBalancer-Adresse oder eine zwischen Nodes übernehmbare VIP** binden. Das Relay verbindet sich mit diesem Ziel auf dem veröffentlichten Port, etwa `9443`. Verwende bei einem numerischen Relay-Ziel die VIP und setze SNI und Hostname-Verifikation auf denselben DNS-Namen wie im Zertifikat und in der `TLSRoute`. Traefik verwendet den Kubernetes-Service mit den jeweils aktuellen Backend-Endpoints. Weder Relay-Ziel noch Anwendungs-Konfiguration hängt dadurch an einer Traefik-Pod- oder Node-IP. Das interne Gateway braucht replizierte Traefik-Instanzen über mehrere Nodes und LoadBalancer-Failover für neue Verbindungen während eines Node-Wechsels.
+
+Firewall und internen LoadBalancer auf die vorgesehene Netzverbindung der AI-Node beschränken. Die NetworkPolicy-Vorlage erlaubt ausschließlich den internen Traefik-Pods den Callback-Port und den öffentlichen Traefik-Pods die bisherigen App-Ports. Namespace- und Pod-Selektor in jeweils demselben `from`-Eintrag belassen. Bei einer gemeinsamen Instanz dieselben tatsächlichen Selektoren für beide Regeln verwenden. Bestehende additive Regeln, kubelet-Probes, gegebenenfalls weitere berechtigte App-Pfade und die ankommenden Quellen bei SNAT im Zielcluster prüfen. Verifiziertes TLS, Bearer und Run-Delegation sind bei jeder Quelladresse erforderlich. [Kubernetes NetworkPolicies](https://kubernetes.io/docs/concepts/services-networking/network-policies/)
+
+### M3-Fix ausrollen und abnehmen
+
+1. Neue Agent-Einreichungen pausieren und laufende Runs, M2-Kindaufträge und Claims abarbeiten. Den als Einheit kompatiblen Stand von Backend- und Worker-Image, Flux-Overlay und Node-Generation für den Rückweg festhalten.
+2. Internen LoadBalancer, DNS, cert-manager-Zertifikat und internen Gateway-Listener vorbereiten. Im privaten Overlay das TLS-Secret mounten, den Dienst und die `TLSRoute` anbinden, die NetworkPolicy prüfen und die öffentliche Callback-Sonderroute mitsamt alter Middleware entfernen. `AGENT_GATEWAY_PROXY_IPS` aus ConfigMap, Umgebungsdateien und vorhandenen Pod-Templates löschen. Die neue API ignoriert den alten Wert und benötigt die TLS-Dateien. API und Worker gemeinsam auf den kompatiblen Image- und Konfigurationsstand bringen. Dieser Fix enthält keine Prisma-Migration.
+3. Auf der AI-Node über den vorhandenen deploy-rs-Workflow das Relay-Ziel einmalig auf den internen Ursprung umstellen. Die geschützte Loopback-Verbindung, UID, nftables und Credentials weiterverwenden. Vor Textfreigabe den Preflight vom Dienst ausführen. Er erwartet über verifiziertes TLS ohne Callback-Credentials 403 mit `AGENT_DELEGATION_DENIED`. Ein POST auf denselben Pfad an der öffentlichen Origin muss 404 liefern.
+4. Einen freigegebenen synthetischen Hermes-Run über den Relay ausführen. Modell-Kindauftrag, GPU-Reservierung, SSE und Ergebnis prüfen. Danach den [A → Hermes B → A-Modellwechsel](../README.md#abnahme-mit-testdaten) und dessen Rückwechsel prüfen. Bei falscher CA, falschem Hostnamen, fehlendem Bearer, falscher Delegation und unautorisierter Netzquelle darf kein Kindauftrag entstehen.
+5. Im Wartungsfenster einen Traefik-Pod kontrolliert neu erstellen und den tatsächlichen IP-Wechsel dokumentieren. Neue synthetische Runs über die verfügbaren Replikate prüfen. Backend-Rescheduling getrennt testen. Beide Prüfungen müssen mit unveränderter Harness- und Relay-Konfiguration gelingen. Eine bereits über einen beendeten Proxy laufende TCP-Verbindung kann abbrechen. Beim Wiederholen bleibt der Idempotenzschlüssel des Callbacks gleich und es darf kein doppelter Kindauftrag entstehen. Eine cert-manager-Erneuerung prüfen und anhand eines neuen TLS-Handshakes die Übernahme des Zertifikats belegen. Während des Reloads einen aktiven Stream und die übrigen Dienste überprüfen.
+6. Nach erfolgreicher Abnahme Aufträge wieder freigeben. Bei Fehlern pausiert lassen und den vorherigen kompatiblen Image-, Overlay- und Node-Stand gemeinsam wiederherstellen. Einen Rollback wie eine zusammenhängende Umschaltung mit anschließendem Preflight behandeln. TLS- und Delegationsprüfungen bleiben verpflichtend.
 
 ## 7. Updates, Diagnose und Rollback
 
@@ -270,8 +280,10 @@ Für M2.2 die folgende Reihenfolge verwenden.
 | `CreateContainerConfigError` oder `ImagePullBackOff` | Namespace, Namen und Schlüssel der Secrets, CA-Volume, `imagePullSecrets`, Registry-Zugriff und Pod-Events prüfen. |
 | `migrate` schlägt fehl oder API bleibt unbereit | Init-Log, Serververbindung, Migrationsrolle, Schema und Rechte der Laufzeitrolle prüfen. |
 | `Invalid or missing configuration: COMPUTE_TARGETS …` | JSON-Array, exakte Ziel-URLs und `tokenEnv` prüfen. Textformat der decodierten Secret-Werte prüfen, ohne Werte auszugeben. |
-| `ORIGIN_FORBIDDEN` | `APP_ORIGIN`, die öffentliche HTTPS-Origin und die Traefik-Zuordnung für die Callback-Route prüfen. |
-| `AGENT_DELEGATION_DENIED` bei einem echten Callback | Direkten Traefik-Peer, Forwarded-Proto, Gateway-Token, Deployment-Stand von API und Worker, aktive Run-Delegation und Budget prüfen. Ohne Credentials ist dieser Fehler beim Preflight vorgesehen. |
+| `ORIGIN_FORBIDDEN` | `APP_ORIGIN` und die öffentliche HTTPS-Origin der Browser-API vergleichen. |
+| `agent_gateway_tls_startup_rejected`, `agent_gateway_tls_reload_rejected`, `agent_gateway_tls_expired` | Kategorie im Backend-Log, cert-manager-Status, Secret-Mount, Dateirechte und Gültigkeit der Chain prüfen. |
+| `server_bind_failed` | Den gemeldeten Listener, dessen Bind-Adresse und Portbelegung prüfen. |
+| `AGENT_DELEGATION_DENIED` bei einem echten Callback | Mit der Request-ID die Kategorie `tls`, `browser`, `bearer`, `delegation` oder `policy` im Backend suchen. Ohne Credentials ist dieser Fehler beim Preflight vorgesehen. |
 | `bridge_unverified` oder Hermes wird nicht angeboten | 8643, CA, Bearer, `/ready`, Bridge-Pin, Textfreigabe und erneute Verbindungsprüfung unter **Integrationen** prüfen. |
 | M2 wartet auf Ressourcen | Digest, installierten Modellbestand, frische GPU-Metriken, VRAM-Richtlinie, Drain und konkurrierende Ollama- oder ComfyUI-Last prüfen. |
 | `RESIDENCY_UNSUPPORTED` | `/api/version`, die dafür geprüfte Version in `ollamaResidency` und die Zuordnung zum lesenden Inventar-Endpunkt vergleichen. |

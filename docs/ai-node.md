@@ -34,7 +34,7 @@ Caddy nimmt Harness-Verbindungen an. Der Adapter und das Relay laufen unter vers
 ## 1. NixOS-Basis starten
 
 1. Eine x86_64-NixOS-Node mit kompatibler NVIDIA-GPU, genügend Platz für Nix-Closure und Modelle sowie Konsolenzugang bereitstellen. Hardware-Konfiguration, Datenträgerkennungen, Bootloader und Dateisysteme vor der Installation abgleichen. `base/baremetal-disko.nix` beschreibt das Layout der Referenzmaschine. Für eine vorhandene Installation deren Hardware- und Mount-Konfiguration übernehmen. Insbesondere das Modellvolume an `/var/lib/ollama` und die systemd-Mount-Abhängigkeit prüfen.
-2. Management- und Compute-Interface, ihre Adressen, Präfixe, Gateway, DNS und VPN-Rückrouten im Hostmodul anpassen. In `ai-access.nix` die tatsächlich an der Node ankommenden Quelladressen der Cluster-Pods oder ihrer Egress-NATs einsetzen. SSH-Hostschlüssel prüfen und Managementzugang, TLS-Hostname und interne Traefik-IP festlegen. Die Route vom Relay zur Traefik-IP muss über die vorgesehene Node-Quelladresse führen.
+2. Management- und Compute-Interface, ihre Adressen, Präfixe, Gateway, DNS und VPN-Rückrouten im Hostmodul anpassen. In `ai-access.nix` die tatsächlich an der Node ankommenden Quelladressen der Cluster-Pods oder ihrer Egress-NATs einsetzen. SSH-Hostschlüssel prüfen und Managementzugang, Callback-DNS-Name und stabile interne LoadBalancer-Adresse oder VIP festlegen. Die Route vom Relay zu dieser Adresse muss über die vorgesehene Node-Quelladresse führen.
 3. Die Host-Flake auf dem neuen System zuerst als NixOS-Basissystem installieren. Bei Neuinstallation vom Installationsmedium das eigene Disklayout einhängen und `nixos-install --flake .#KuenstlicheDummheit` verwenden. Bei einer vorhandenen Node kann der vorbereitete Basisstand über NixOS von der Konsole aktiviert werden. In diesem Basisstand `services.harness-node-adapter.enable = false`, `deployment.cutover = false` und `textApproved = false` setzen. Diese Bootstrap-Generation verwendet den normalen NixOS-Weg. Das spezielle deploy-rs-Profil erwartet den aktivierten Adapter und seinen Preflight. So kann Caddy seine Compute-CA bereitstellen, bevor der Cluster den Callback-Handler bereitstellt.
 4. Nach dem Basisstart Zugriff per SSH, die Mounts, GPU und grundlegende Dienste überprüfen. Die öffentliche Root-CA des Compute-Caddy aus seiner laufenden Caddy-PKI exportieren. Den Storage-Pfad anhand der Caddy-Unit und ihres Datenverzeichnisses prüfen. Nutze die CA für `ai-harness-inference-ca` im Cluster. Den privaten Caddy-CA-Schlüssel auf der Node beziehungsweise in der geschützten PKI-Sicherung verwahren.
 
@@ -73,17 +73,18 @@ openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -noenc \
   -keyout relay.key -out relay.csr
 ```
 
-Auf der Node Zertifikat und Vertrauenskette verifizieren. Für den Weg zum Traefik-Gateway verwendet das Relay den konfigurierten Hostnamen als SNI und prüft das Zertifikat. Das Referenzmodul stellt ihm die CA-Sammlung aus Nixpkgs bereit. Für eine private Traefik-CA das Relay explizit auf ein vertrauenswürdiges CA-Bundle konfigurieren, das diese CA enthält und für die Relay-UID lesbar ist.
+Auf der Node Zertifikat und Vertrauenskette verifizieren. Das Relay verwendet den internen Callback-DNS-Namen als SNI und überprüft das vom Harness-Backend über TLS-Passthrough gelieferte Zertifikat. Das Relay-Ziel ist der stabile interne LoadBalancer samt veröffentlichtem Port. Eine bestehende numerische nftables-Zielregel verwendet dessen stabile Adresse. Die Route behält diese Adresse bei Wechseln der Traefik-Pods oder der Nodes bei. Für einen privaten Issuer das Relay auf ein CA-Bundle konfigurieren, das dessen Root-CA enthält und für die Relay-UID lesbar ist.
 
 ```bash
 sudo openssl verify -purpose sslserver -verify_ip 127.0.0.1 \
   -CAfile /etc/ai-harness/node-adapter/relay-ca.pem \
   /etc/ai-harness/node-adapter/relay.crt
-openssl s_client -connect 192.0.2.20:443 -servername harness.example.test \
-  -verify_hostname harness.example.test -verify_return_error -brief </dev/null
+openssl s_client -connect 192.0.2.20:9443 -servername agent-gateway.example.test \
+  -verify_hostname agent-gateway.example.test -verify_return_error \
+  -CAfile /path/to/gateway-ca.pem -brief </dev/null
 ```
 
-Die drei Prüfpfade getrennt behandeln. Kubernetes vertraut der Compute-Caddy-CA für 8443 und 8643, der Adapter der Relay-CA für 18443 und das Relay der Traefik-CA für 443. Bei CA-Rotation zuerst die neuen und bisherigen Vertrauensanker parallel verteilen, dann Zertifikate wechseln und die Verbindung aus den tatsächlich verwendeten Diensten prüfen.
+Kubernetes vertraut der Compute-Caddy-CA für 8443 und 8643, der Adapter der Loopback-Relay-CA für 18443 und das Relay der CA des Backend-Callback-Zertifikats, hier auf dem veröffentlichten Port 9443. Bei CA-Rotation zuerst die neuen und bisherigen Vertrauensanker parallel verteilen, dann Zertifikate wechseln und die Verbindung aus den tatsächlich verwendeten Diensten prüfen.
 
 ## 3. Adapter per deploy-rs installieren
 
@@ -164,6 +165,6 @@ sudo journalctl -u caddy.service -u nftables.service -b
 | --- | --- |
 | Preflight scheitert an Bubblewrap oder Procfs | User-Namespace-Unterstützung des Kernels, Mount- und PID-Namespaces sowie die vorhandene gezielte systemd-Konfiguration prüfen. `bwrap` benötigt die UID-/GID-Abbildung und einen eigenen Procfs-Mount. |
 | Dienst fehlt nach Firewall-Änderung | Aktive inet-Tabellen, Service-UIDs, nftables-Abhängigkeiten und Status der Firewall-Prüfunit kontrollieren. Danach den Preflight ausführen. |
-| Callback erreicht den Harness-Handler nicht | Egress-Route und Quell-IP, Relay-CA, Traefik-Zertifikat und Hostname, Quellenregel und Gateway-TLS prüfen. |
+| Callback erreicht den Harness-Handler nicht | Route zur internen VIP, Quellregel, Backend-CA und SNI, TLSRoute-Status und Backend-Readiness prüfen. |
 | 8643 liefert 403 | Quell-IP aus dem Kubernetes-Netz, Caddy-Gate und den zum aktiven Upstream passenden Bearer abgleichen. Im Legacy-Pfad prüft zusätzlich der alte Hermes-Dienst sein `API_SERVER_KEY`. |
 | Deploy verweigert Profilwechsel | Laufende Runs, Lock-Belegung, Ledger-Schema und Bridge-Pin prüfen. Den Run regulär beenden oder im geplanten Wartungsfenster abbrechen und dann erneut deployen. |

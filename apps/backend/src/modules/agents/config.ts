@@ -1,5 +1,4 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
-import { isIP } from 'node:net'
 import { z } from 'zod'
 import type { TargetPolicy } from '../../adapters/compute/policy.js'
 
@@ -34,13 +33,11 @@ export function readAgentsConfig(policy: TargetPolicy, env: NodeJS.ProcessEnv = 
         !/^[a-f0-9]{64}$/.test(signingKey) || signingKey === gatewayToken ||
         target.token === gatewayToken || target.token === signingKey) throw new Error()
     const signature = createHash('sha256').update(JSON.stringify(profile)).digest('hex')
-    const tlsProxyIps = z.array(z.string().refine((value) => isIP(value) !== 0)).max(32)
-      .parse(env.AGENT_GATEWAY_PROXY_IPS?.split(',').map((value) => value.trim()).filter(Boolean) ?? [])
     return { ...profile, totalOutput: profile.totalOutput ?? profile.output * profile.modelCalls, callbackMs: profile.callbackMs ?? Math.min(150000, profile.timeoutMs - 5000),
-      gatewayToken, signingKey, signature, tlsProxyIps }
+      gatewayToken, signingKey, signature }
   } catch {
     // Private URLs und Zugangsdaten bleiben im Prozess.
-    throw new Error('Invalid configuration: AGENT_RUNTIME, AGENT_GATEWAY_TOKEN, AGENT_DELEGATION_KEY or AGENT_GATEWAY_PROXY_IPS')
+    throw new Error('Invalid or missing configuration: AGENT_RUNTIME, AGENT_GATEWAY_TOKEN, AGENT_DELEGATION_KEY')
   }
 }
 

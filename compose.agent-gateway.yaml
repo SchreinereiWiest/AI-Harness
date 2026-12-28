@@ -1,0 +1,16 @@
+services:
+  backend:
+    environment:
+      AGENT_GATEWAY_TLS_HOST: "${AGENT_GATEWAY_TLS_HOST:-0.0.0.0}"
+      AGENT_GATEWAY_TLS_PORT: "${AGENT_GATEWAY_TLS_PORT:-5443}"
+      AGENT_GATEWAY_TLS_CERT_FILE: "${AGENT_GATEWAY_TLS_CERT_FILE:-/run/harness/agent-gateway/tls.crt}"
+      AGENT_GATEWAY_TLS_KEY_FILE: "${AGENT_GATEWAY_TLS_KEY_FILE:-/run/harness/agent-gateway/tls.key}"
+    ports:
+      - "127.0.0.1:${AGENT_GATEWAY_TLS_PORT:-5443}:${AGENT_GATEWAY_TLS_PORT:-5443}"
+    volumes:
+      - type: bind
+        source: "${HARNESS_AGENT_GATEWAY_TLS_DIR:?Set the local TLS material directory}"
+        target: /run/harness/agent-gateway
+        read_only: true
+        bind:
+          create_host_path: false

@@ -9,10 +9,10 @@ import { createComputeRouter } from '../modules/compute/router.js'
 import { createModelsRouter } from '../modules/models/router.js'
 import { createInferenceRouter } from '../modules/inference/router.js'
 import { requireSameOrigin } from './middleware.js'
+import { ApiError } from './errors.js'
 import { createHermes } from '../adapters/compute/hermes.js'
 import { createTargetClient } from '../adapters/compute/transport.js'
-import { readAgentsConfig } from '../modules/agents/config.js'
-import { createAgentGateway } from '../modules/agents/gateway.js'
+import type { AgentConfig } from '../modules/agents/config.js'
 import { createAgentsRouter } from '../modules/agents/router.js'
 import { createConversationsRouter } from '../modules/conversations/router.js'
 import { createTasksRouter } from '../modules/tasks/router.js'
@@ -22,7 +22,10 @@ import { createArtifactsRouter } from '../modules/assistant/artifacts.js'
 import { createProfilesRouter } from '../modules/assistant/profiles.js'
 import { readInferenceConfig } from '../modules/inference/validation.js'
 
-export function createApiRouter(config: Config, db: Database, isShuttingDown: () => boolean, compute: ComputeModule) {
+export function createApiRouter(
+  config: Config, db: Database, isShuttingDown: () => boolean, compute: ComputeModule,
+  agents: AgentConfig | null, callbackReady: () => boolean,
+) {
   const router = Router()
   const auth = createAuth(config, createAuthRepository(db))
 
@@ -38,16 +41,17 @@ export function createApiRouter(config: Config, db: Database, isShuttingDown: ()
   // Readiness meldet zusätzlich, ob die App mit der Datenbank arbeiten kann und Anfragen annehmen soll.
   router.get('/ready', async (_req, res) => {
     const databaseUp = await checkDatabase(db)
-    const ready = databaseUp && !isShuttingDown()
+    const ready = databaseUp && !isShuttingDown() && callbackReady()
     res.status(ready ? 200 : 503).json({
       status: ready ? 'ready' : 'unavailable',
       checks: { database: databaseUp ? 'up' : 'down' },
     } satisfies ReadinessResponse)
   })
 
-  const agents = readAgentsConfig(compute.policy)
   const runtime = agents && createHermes(createTargetClient(compute.policy, 5000), agents.url)
-  router.use('/agent-gateway', createAgentGateway(db, agents))
+  router.use('/agent-gateway', (_req, _res, next) => {
+    next(new ApiError(404, 'NOT_FOUND', 'Route not found.'))
+  })
   router.use(requireSameOrigin(config.APP_ORIGIN))
   router.use('/auth', auth.router)
   // requireSession lädt den Benutzer. Danach prüft requireRole die Rolle aus der Datenbank.

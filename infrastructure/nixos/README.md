@@ -35,7 +35,7 @@ Der Nix-Build gleicht den Hermes-Pin im Anwendungscode mit dem gepinnten Hermes-
 
 ## Harness-Freigabe
 
-`COMPUTE_SECRET_HERMES` entspricht dem Proxy-Token des Adapters. `AGENT_GATEWAY_TOKEN` entspricht dessen separat geladenem Rückkanal-Token. `AGENT_DELEGATION_KEY` liegt ausschließlich in API und Worker. Die interne Callback-Route benötigt TLS, eine Quellenbeschränkung auf die Node und die expliziten direkten Traefik-Peer-IP-Adressen in `AGENT_GATEWAY_PROXY_IPS` für die Auswertung von `X-Forwarded-Proto`. Der Trust-Bundle-Pfad für die Compute-Endpunkte kommt aus `NODE_EXTRA_CA_CERTS`.
+`COMPUTE_SECRET_HERMES` entspricht dem Proxy-Token des Adapters. `AGENT_GATEWAY_TOKEN` entspricht dessen separat geladenem Rückkanal-Token. `AGENT_DELEGATION_KEY` liegt ausschließlich in API und Worker. Das Relay verwendet den stabilen internen Callback-Ursprung und prüft die CA und den SNI-Hostnamen des Harness-Zertifikats. Die internen Firewall-Regeln und die bestehende Loopback-Verbindung zwischen Adapter und Relay bleiben Teil des [Node-Vertrags](../../docs/ai-node.md#2-tls-und-credentials-bereitstellen). Der Trust-Bundle-Pfad für die ausgehenden Compute-Endpunkte des Harness kommt aus `NODE_EXTRA_CA_CERTS`.
 
 Für die Text-Abnahme nutzt `AGENT_RUNTIME` den zur Build-Metadatei passenden Bridge-Pin, `runtimeModel: "hermes-agent"`, denselben Alias wie die Node, einen registrierten M2-Compute-Node, einen bestätigten Modell-Digest und dessen gemessenen GPU-Speicherbedarf. Konfiguriere höchstens sechs Modellaufrufe, `thinking: false`, `toolCalls: 0` und `tools: []`. Der Harness bleibt für Modellwahl, GPU-Reservierung, Datenschutzfilter, Freigaben und Laufbudgets zuständig.
 

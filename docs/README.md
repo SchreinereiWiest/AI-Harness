@@ -21,8 +21,8 @@ Der Browser spricht mit Harness über eine gemeinsame HTTPS-Origin. Der Worker s
 
 1. Die Zielwerte unten erfassen. Hardware, Netzwerk und Flake nach [NixOS-Basisstart](ai-node.md#1-nixos-basis-starten) vorbereiten. Caddy starten und seine Compute-CA für die Cluster-Pods bereitstellen. Auf einer frischen Node den Adapter dabei zunächst deaktiviert lassen.
 2. PostgreSQL, Registry, Secrets und Gateway nach [Kubernetes](kubernetes.md) einrichten. API und Worker mit Inventar, Telemetrie und Inferenz starten. Das Agent-Laufprofil kommt nach der Modellregistrierung hinzu.
-3. Die Adapter-Credentials auf der Node provisionieren. Den Adapter mit `cutover = false` und `textApproved = false` per deploy-rs installieren und seinen Preflight prüfen.
-4. Im Harness eine Compute-Node registrieren und das Modell samt Digest, Kontext und VRAM-Bedarf für Agenten freigeben. `AGENT_RUNTIME` und die direkten Traefik-Peer-Adressen in API und Worker übernehmen.
+3. Im Harness eine Compute-Node registrieren und das Modell samt Digest, Kontext und VRAM-Bedarf für Agenten freigeben. Das kompatible Agent-Laufprofil vorbereiten und den [internen S2S-Callback](kubernetes.md#s2s-callback-über-tls-passthrough) samt `AGENT_RUNTIME` aktivieren. Den Bridge-Pin aus den Metadaten des Node-Builds übernehmen.
+4. Die Adapter-Credentials auf der Node provisionieren. Den Adapter mit `cutover = false` und `textApproved = false` per deploy-rs installieren und seinen Preflight prüfen.
 5. In einem Wartungsfenster Port 8643 auf den Adapter umschalten. Text erst für die kontrollierte Abnahme freigeben. Die Verbindung im Harness prüfen und einen synthetischen Run bis zum M2-Ergebnis verfolgen.
 
 ## Werte pro Umgebung
@@ -32,10 +32,9 @@ Der Browser spricht mit Harness über eine gemeinsame HTTPS-Origin. Der Worker s
 | Namespace und öffentliche HTTPS-Origin | `ai-harness`, `https://harness.example.test` |
 | Compute-Adresse für den Cluster | `192.0.2.30`, über die Server-Schnittstelle der GPU-Node |
 | Management-Adresse und Zugang | `ai-node-mgmt.example.test`, SSH über das Managementnetz |
-| Interne Traefik-Zieladresse für das Relay | `192.0.2.20:443`, TLS-Hostname der Harness-Route |
-| Quelladresse des Relays für die Traefik-Allowlist | Auf dem Weg von der GPU-Node zum Gateway ermitteln |
+| Interner Callback-Ursprung für das Relay | `agent-gateway.example.test:9443`, DNS für die stabile interne LoadBalancer-Adresse oder VIP und SNI des Backend-Zertifikats |
+| Quelladresse des Relays am internen LoadBalancer | Auf dem Weg von der GPU-Node zum Gateway ermitteln und dort einschränken |
 | Kubernetes-Egress für die Caddy-Allowlist | Auf der GPU-Node beobachtete Quelladressen von API und Worker |
-| Direkte Traefik-Peers im Harness | Tatsächliche TCP-Gegenstellen am Backend-Socket, bei normalen Pod-Netzen häufig die Pod-IPs |
 | PostgreSQL und Registry | Datenbank, zwei DB-Rollen und passende Frontend-/Backend-Images |
 | Runtime und Modell | Bridge-Pin der installierten Node-Generation, UUID der neu registrierten Compute-Node, Modellname, Digest und gemessener VRAM |
 

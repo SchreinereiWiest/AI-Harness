@@ -21,6 +21,8 @@ Vorausgesetzt sind Docker mit Compose ab 2.24 und die vorhandene lokale Traefik-
 
 Traefik routet `/api` und `/api/…` einschließlich Präfix an Express auf Port 5100. Vite erhält alle übrigen Pfade und seine HMR-WebSocket-Verbindung auf Port 5175. Die beiden Anwendungen verwenden Bind-Mounts für Hot Reload. Änderungen an Paketabhängigkeiten erfordern einen Neuaufbau des Images. Für den regulären Compose-Betrieb genügt Docker. Der Standardstart umfasst Oberfläche, API, Modellinventar und Telemetrie. Der HTTPS-Inferenzworker ist nur im Compose-Profil `inference` aktiv. PostgreSQL bleibt im internen Compose-Netzwerk und speichert Daten im Volume `postgres-data`. `docker compose down` lässt das Datenvolume bestehen. Änderungen an `POSTGRES_PASSWORD` nach der Initialisierung erfordern zusätzlich eine Passwortänderung für die bestehende Datenbankrolle.
 
+Für lokale Agent-Tests mit `AGENT_RUNTIME` ein Zertifikat für den Callback-Host und den passenden Schlüssel als `tls.crt` und `tls.key` in einem privaten Verzeichnis außerhalb des Checkouts ablegen. Das Zertifikat enthält den Hostnamen als SAN und die mitgelieferten Zwischenzertifikate. `HARNESS_AGENT_GATEWAY_TLS_DIR` auf dieses Verzeichnis setzen und den Zugriff für den Backend-Container erlauben. Mit `docker compose -f compose.yaml -f compose.agent-gateway.yaml --profile inference up --build` starten. Das Overlay veröffentlicht den Callback-Listener lokal auf Loopback. Den Test-Client mit dem Callback-Hostnamen und dem CA-Bundle verbinden, etwa per `curl --resolve callback.example.test:5443:127.0.0.1 --cacert /path/to/ca.pem -X POST https://callback.example.test:5443/api/agent-gateway/v1/chat/completions`. Ohne Bearer erwartet der Preflight 403 und `AGENT_DELEGATION_DENIED`.
+
 ## Anmeldung und Rollen
 
 Für die automatische Einrichtung des ersten Administratorkontos in der lokalen `.env` den Schalter `BOOTSTRAP_ADMIN=true` setzen und `BOOTSTRAP_ADMIN_EMAIL` sowie `BOOTSTRAP_ADMIN_PASSWORD` ausfüllen. Verwende ein eigenes Passwort mit 15 bis 128 Zeichen. Das Backend legt das Konto nach der Migration beim Start an, solange es noch kein Administratorkonto gibt. Bestehende Konten behalten ihre Rolle und ihr Passwort. Sobald die Anmeldung klappt, den Schalter auf `false` zurücksetzen, das Passwort aus der `.env` entfernen und die Änderung mit `docker compose up -d backend` übernehmen.
@@ -310,7 +312,9 @@ API und Worker erhalten dieselbe `COMPUTE_TARGETS`-Freigabe, dieselbe interne CA
 }
 ~~~
 
-`COMPUTE_SECRET_HERMES` ist der Bearer für den ausgehenden Proxy. `AGENT_GATEWAY_TOKEN` ist ein eigener zufälliger 64-stelliger Hexwert für eingehende Modell- und Tool-Aufrufe. `AGENT_DELEGATION_KEY` ist ein anderer zufälliger 64-stelliger Hexwert und verbleibt ausschließlich in API und Worker. Die Zugangsdaten kommen aus dem privaten Secret. Bei TLS-Terminierung an einem vertrauenswürdigen Reverse-Proxy enthält `AGENT_GATEWAY_PROXY_IPS` dessen direkte numerische Quelladressen. Der Proxy überschreibt `X-Forwarded-Proto` und beschränkt `/api/agent-gateway/` auf die Runtime. Der Harness akzeptiert diesen Header ausschließlich von explizit freigegebenen direkten Peers. Secrets, CA und die ConfigMap müssen beim Pod-Neustart verfügbar sein.
+`COMPUTE_SECRET_HERMES` ist der Bearer für den ausgehenden Proxy. `AGENT_GATEWAY_TOKEN` ist ein eigener zufälliger 64-stelliger Hexwert für eingehende Modell- und Tool-Aufrufe. `AGENT_DELEGATION_KEY` ist ein anderer zufälliger 64-stelliger Hexwert und verbleibt ausschließlich in API und Worker. Die Zugangsdaten kommen aus dem privaten Secret.
+
+Bei gesetztem `AGENT_RUNTIME` bedient der Backend-Prozess Callbacks über einen eigenen TLS-Listener auf Port `5443`. Der öffentliche API-Listener antwortet auf die Callback-Pfade mit 404. Das Relay verbindet sich mit einer stabilen internen LoadBalancer-Adresse und prüft das Backend-Zertifikat mit Hostname und CA. Traefik reicht die verschlüsselte Verbindung durch. Bei einem Wechsel seiner Pod- oder Node-IP erfordert der Callback keine Änderung der Harness- oder Relay-Konfiguration. Der [Kubernetes-Vertrag](docs/kubernetes.md#s2s-callback-über-tls-passthrough) dokumentiert TLS-Volume, automatische Zertifikatsrotation und die Betreiberabnahme.
 
 ### Vertrag für den isolierten Node-Adapter
 
@@ -328,7 +332,7 @@ Die Bridge ruft `POST /api/agent-gateway/v1/chat/completions` mit ihrem Bearer, 
 
 ### Abnahme
 
-`pnpm test` mit `TEST_DATABASE_URL` für eine isolierte, migrierte PostgreSQL-Instanz prüft den Hermes-Contract, Idempotenz, Wiederverbindung, M2-Claims, Eigentümerschaft und synthetische Freigaben. Der eingesetzte Node-Adapter und der reale Hermes-Pin werden separat durch den Betreiber geprüft. Dazu gehört ein Lauf mit gemessenem lokalem Modell und einem synthetischen Tool, ein bestätigter Abbruch, ein Test mit abgelehnter Freigabe und ein Neustart mit laufendem oder unklarem Run. Erst danach die Runtime unter **Integrationen** prüfen und aktivieren.
+`pnpm test` mit `TEST_DATABASE_URL` für eine isolierte, migrierte PostgreSQL-Instanz prüft den Hermes-Contract, Idempotenz über verschiedene TCP-Peers, Wiederverbindung, M2-Claims, Eigentümerschaft und synthetische Freigaben. Die lokalen TLS-Tests verwenden OpenSSL für kurzlebige Testzertifikate und prüfen die Routen, Vertrauenskette und Rotation bei geöffnetem SSE-Stream. Reale Hermes-Läufe und Proxy-Wechsel gehören zur [Betreiberabnahme](docs/kubernetes.md#m3-fix-ausrollen-und-abnehmen).
 
 ## Assistant-Arbeitsplatz
 

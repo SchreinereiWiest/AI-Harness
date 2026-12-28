@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { setTimeout as wait } from 'node:timers/promises'
-import express from 'express'
+import { TLSSocket } from 'node:tls'
+import express, { type Request } from 'express'
 import { rateLimit } from 'express-rate-limit'
 import { z } from 'zod'
 import type { AgentMessage, AgentModelRequest, AgentToolCall } from '@ai-harness/shared'
 import type { Database } from '../../db/client.js'
 import { ApiError } from '../../http/errors.js'
+import { log } from '../../logging.js'
 import { inferenceConfiguration } from '../compute/registry.js'
 import { createJobStore, json, terminal } from '../inference/store.js'
 import { maxOutput, parseScheduledInference, readInferenceConfig } from '../inference/validation.js'
@@ -29,8 +31,18 @@ const openAI = z.strictObject({
   temperature: z.number().min(0).max(2).optional(),
 })
 const invalid = () => new ApiError(400, 'INVALID_AGENT_MODEL_INPUT', 'Unsupported service model or tool input.')
-const forbidden = () => new ApiError(403, 'AGENT_DELEGATION_DENIED', 'The service delegation is unavailable.')
 const busy = () => new ApiError(429, 'AGENT_CALLBACK_LIMIT', 'The agent callback limit was reached.')
+const unavailable = () => new ApiError(503, 'AGENT_GATEWAY_UNAVAILABLE', 'The agent gateway is unavailable.')
+
+function denied(requestId: string, category: 'tls' | 'browser' | 'bearer' | 'delegation' | 'policy') {
+  log('info', 'agent_gateway_denied', { requestId, status: 403, category })
+  return new ApiError(403, 'AGENT_DELEGATION_DENIED', 'The service delegation is unavailable.')
+}
+
+function header(req: Request, name: string) {
+  const values = req.headersDistinct[name]
+  return values?.length === 1 ? values[0] : undefined
+}
 
 function modelFailure(reason: string | null) {
   if (reason === 'QUEUE_TIMEOUT') return new ApiError(504, 'AGENT_MODEL_QUEUE_TIMEOUT', 'The model admission deadline expired.')
@@ -53,43 +65,44 @@ function validateCall(value: z.infer<typeof call>, known: Map<string, AgentToolC
   return match
 }
 
-export function createAgentGateway(db: Database, config: AgentConfig | null, requireTls = true) {
+export function createAgentGateway(db: Database, config: AgentConfig, accepting: () => boolean, stopping: () => boolean) {
   const router = express.Router()
   const jobs = createJobStore(db, readInferenceConfig())
   let callbacks = 0
 
-  async function authorized(runId: string, token: string | undefined, tx: Pick<Database, 'agentRun'>) {
+  async function authorized(runId: string, token: string | undefined, requestId: string, tx: Pick<Database, 'agentRun'>) {
     const row = await tx.agentRun.findUnique({ where: { id: runId }, include: runDetails })
-    if (!config || !row || !row.session.agent.enabled || row.agentVersion !== row.session.agent.version ||
+    if (!row || !row.session.agent.enabled || row.agentVersion !== row.session.agent.version ||
         row.profile !== config.signature || !row.dispatchAt || row.deadline <= new Date() ||
         !active.includes(row.status) || row.status === 'CANCEL_REQUESTED' ||
-        !equalSecret(token, delegation(config, row.id, row.session.ownerId, row.deadline))) throw forbidden()
+        !equalSecret(token, delegation(config, row.id, row.session.ownerId, row.deadline))) throw denied(requestId, 'delegation')
     return row
   }
 
-  router.use((req, _res, next) => {
-    const peer = req.socket.remoteAddress?.replace(/^::ffff:/, '') ?? ''
-    const tls = req.secure || (config?.tlsProxyIps.includes(peer) && req.get('X-Forwarded-Proto') === 'https')
-    if (!config || (requireTls && !tls) || req.get('Origin') || req.get('Cookie') ||
-        !equalSecret(req.get('Authorization'), 'Bearer ' + config.gatewayToken)) {
-      next(forbidden())
-      return
-    }
+  const authorize: express.RequestHandler = (req, res, next) => {
+    const requestId = res.locals.requestId
+    // Eine TCP-Weiterleitung ändert weder diesen TLS-Socket noch die S2S-Identität.
+    if (!(req.socket instanceof TLSSocket) || !req.socket.encrypted) throw denied(requestId, 'tls')
+    if (req.headersDistinct.origin || req.headersDistinct.cookie) throw denied(requestId, 'browser')
+    if (!equalSecret(header(req, 'authorization'), 'Bearer ' + config.gatewayToken)) throw denied(requestId, 'bearer')
+    if (!accepting()) throw unavailable()
     next()
-  }, rateLimit({ windowMs: 60000, limit: 180, keyGenerator: () => 'hermes', standardHeaders: 'draft-8',
-    legacyHeaders: false, handler: (_req, _res, next) => next(busy()) }), express.json({ limit: '128kb' }))
+  }
+  const serviceOnly = [authorize, rateLimit({ windowMs: 60000, limit: 180, keyGenerator: () => 'hermes', standardHeaders: 'draft-8',
+    legacyHeaders: false, handler: (_req, _res, next) => next(busy()) }), express.json({ limit: '128kb' })]
 
   // Eigene S2S-Route. Die Run-Delegation wird vom ausdrücklich verifizierten Node-Adapter weitergereicht.
-  router.post('/v1/chat/completions', async (req, res) => {
-    const runId = z.uuid().safeParse(req.get('X-Harness-Run'))
-    const key = identifier.safeParse(req.get('Idempotency-Key'))
+  router.post('/v1/chat/completions', ...serviceOnly, async (req, res) => {
+    const requestId = res.locals.requestId
+    const runId = z.uuid().safeParse(header(req, 'x-harness-run'))
+    const key = identifier.safeParse(header(req, 'idempotency-key'))
     const parsed = openAI.safeParse(req.body)
-    if (!config || !runId.success || !key.success || !parsed.success) throw invalid()
+    if (!runId.success || !key.success || !parsed.success) throw invalid()
     const { data } = parsed
     if (data.model !== config.alias || data.tools.some(({ function: tool }) => !isTool(tool.name) || !config.tools.includes(tool.name)) ||
         new Set(data.tools.map((tool) => tool.function.name)).size !== data.tools.length ||
         (data.max_tokens && data.max_completion_tokens)) throw invalid()
-    const callbackToken = req.get('X-Harness-Delegation')
+    const callbackToken = header(req, 'x-harness-delegation')
     const hash = fingerprint(data)
     if (callbacks >= 8) throw busy()
     callbacks++
@@ -97,7 +110,7 @@ export function createAgentGateway(db: Database, config: AgentConfig | null, req
     res.on('close', () => abort.abort())
     try {
       const job = await locked(db, async (tx) => {
-        const run = await authorized(runId.data, callbackToken, tx)
+        const run = await authorized(runId.data, callbackToken, requestId, tx)
         const modelSteps = run.steps.filter((step) => step.kind === 'MODEL')
         const previous = modelSteps.find((step) => step.key === 'model:' + key.data)
         if (previous) {
@@ -141,7 +154,7 @@ export function createAgentGateway(db: Database, config: AgentConfig | null, req
           value.name === config.model.name && value.digest === config.model.digest && value.kinds.includes('CHAT'))
         const enabledTools = data.tool_choice === 'none' ? [] : data.tools.map((tool) => tool.function.name)
         if (!node?.enabled || !node.inferenceEnabled || node.inferenceDrain || !policy?.agent || policy.maxContext < config.context ||
-            (enabledTools.length && !policy.agentTools) || (config.thinking && !policy.thinking)) throw forbidden()
+            (enabledTools.length && !policy.agentTools) || (config.thinking && !policy.thinking)) throw denied(requestId, 'policy')
         const context = config.context
         const outputTokens = Math.min(maxOutput(policy), config.output, config.totalOutput - modelSteps.length * config.output,
           data.max_tokens ?? data.max_completion_tokens ?? config.output)
@@ -187,8 +200,9 @@ export function createAgentGateway(db: Database, config: AgentConfig | null, req
       }
       const deadline = job.runUntil?.getTime() ?? job.createdAt.getTime() + config.callbackMs
       while (!res.destroyed) {
+        if (stopping()) throw unavailable()
         if (row.status !== 'SUCCEEDED' && terminal(row.status)) throw modelFailure(row.reason)
-        await authorized(runId.data, callbackToken, db)
+        await authorized(runId.data, callbackToken, requestId, db)
         if (row.status === 'SUCCEEDED') {
           const calls = toolCalls(row)
           const finish = calls.length ? 'tool_calls' : (row.usage as { finishReason?: string } | null)?.finishReason === 'length' ? 'length' : 'stop'
@@ -241,19 +255,21 @@ export function createAgentGateway(db: Database, config: AgentConfig | null, req
     }
   })
 
-  router.post('/tools/:name', async (req, res) => {
-    const runId = z.uuid().safeParse(req.get('X-Harness-Run'))
-    const key = identifier.safeParse(req.get('Idempotency-Key'))
+  router.post('/tools/:name', ...serviceOnly, async (req, res) => {
+    const requestId = res.locals.requestId
+    const runId = z.uuid().safeParse(header(req, 'x-harness-run'))
+    const key = identifier.safeParse(header(req, 'idempotency-key'))
     const name = req.params.name
-    if (!config || !runId.success || !key.success || !isTool(name) || !config.tools.includes(name)) throw forbidden()
+    if (!runId.success || !key.success) throw denied(requestId, 'delegation')
+    if (typeof name !== 'string' || !isTool(name) || !config.tools.includes(name)) throw denied(requestId, 'policy')
     const tool = tools[name]
     const parsed = tool.input.safeParse(req.body)
     if (!parsed.success) throw invalid()
     const hash = fingerprint([name, tool.version, parsed.data])
     const result = await locked(db, async (tx) => {
-      const run = await authorized(runId.data, req.get('X-Harness-Delegation'), tx)
+      const run = await authorized(runId.data, header(req, 'x-harness-delegation'), requestId, tx)
       const owner = await tx.user.findUniqueOrThrow({ where: { id: run.session.ownerId }, select: { role: true } })
-      if (!tool.roles.includes(owner.role) || !tool.agents.includes(run.session.agentId)) throw forbidden()
+      if (!tool.roles.includes(owner.role) || !tool.agents.includes(run.session.agentId)) throw denied(requestId, 'policy')
       const previous = run.steps.find((step) => step.key === 'tool:' + key.data)
       if (previous) {
         if (previous.fingerprint !== hash) throw new ApiError(409, 'IDEMPOTENCY_CONFLICT', 'The tool arguments changed.')
@@ -278,7 +294,7 @@ export function createAgentGateway(db: Database, config: AgentConfig | null, req
         select: { toolCalls: true } })
       const authorizedCall = modelJobs.flatMap((entry) => (entry.toolCalls ?? []) as unknown as AgentToolCall[])
         .find((entry) => entry.id === key.data && entry.name === name)
-      if (!authorizedCall || fingerprint(authorizedCall.arguments) !== fingerprint(parsed.data)) throw forbidden()
+      if (!authorizedCall || fingerprint(authorizedCall.arguments) !== fingerprint(parsed.data)) throw denied(requestId, 'policy')
       const output = tool.approval ? null : toolResult(name, parsed.data)
       const step = await tx.agentStep.create({ data: { runId: run.id, key: 'tool:' + key.data, kind: 'TOOL', name,
         version: tool.version, fingerprint: hash, state: tool.approval ? 'PENDING' : 'COMPLETED',
