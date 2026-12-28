@@ -134,7 +134,7 @@ export function Playground() {
               <label>Kontextlimit (Tokens)<input type="number" name="context" min={512} max={selected.policy?.maxContext}
                 defaultValue={Math.min(4096, selected.policy?.maxContext ?? 4096)} required /></label>
               {kind === 'CHAT' && <>
-                <label>Ausgabelimit (Tokens)<input type="number" name="output" min={1} max={2048} defaultValue={256} required /></label>
+                <label>Ausgabelimit (Tokens)<input type="number" name="output" min={1} max={selected.policy?.maxOutput ?? 2048} defaultValue={selected.policy?.defaultOutput ?? Math.min(selected.policy?.maxOutput ?? 2048, 2048)} required /></label>
                 <label>Temperatur<input type="number" name="temperature" min={0} max={2} step={0.05} placeholder="Standard des Modells" /></label>
                 {selected.policy?.thinking && <label className="checkbox-field">
                   <input type="checkbox" name="thinking" /> Thinking aktivieren
@@ -169,6 +169,7 @@ export function Playground() {
           {result.text && <div className="inference-output" aria-live="polite">{result.text}</div>}
           {!!result.embeddings?.length && <p>{result.embeddings.length} Vektor(en) mit {result.embeddings[0].length} Dimensionen.
             Vorschau {result.embeddings[0].slice(0, 5).map((value) => value.toPrecision(4)).join(', ')}.</p>}
+          {current?.usage.finishReason === 'length' && <p className="message-note">Die Ausgabe hat das Tokenlimit erreicht.</p>}
           {!result.text && !result.embeddings?.length && <p>{working ? 'Warte auf die Ausgabe …' : 'Für diesen Auftrag ist keine Ausgabe verfügbar.'}</p>}
         </section>
         <JobDetails job={result.job} />

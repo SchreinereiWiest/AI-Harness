@@ -296,6 +296,7 @@ class PinnedHermesTests(unittest.IsolatedAsyncioTestCase):
             tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             tls.load_cert_chain(cert, key)
             seen_models = []
+            profile_instruction = "SYNTHETISCHER PROFILMARKER"
             seen_tools = []
             harness = web.Application()
 
@@ -307,6 +308,10 @@ class PinnedHermesTests(unittest.IsolatedAsyncioTestCase):
                 data = await request.json()
                 self.assertEqual(data["model"], cfg.alias)
                 self.assertNotIn(PROOF, json.dumps(data))
+                self.assertTrue(any(message["role"] == "system" and profile_instruction in message.get("content", "")
+                                    for message in data["messages"]))
+                self.assertFalse(any(message["role"] == "user" and profile_instruction in message.get("content", "")
+                                     for message in data["messages"]))
                 seen_models.append(data)
                 answer = "Synthetische Antwort"
                 tool_calls = []
@@ -362,7 +367,7 @@ class PinnedHermesTests(unittest.IsolatedAsyncioTestCase):
                                "X-Harness-Delegation": PROOF}
                     discovery = await client.get("/v1/capabilities", headers=headers)
                     self.assertEqual((await discovery.json())["harness_bridge"]["pin"], BRIDGE_PIN)
-                    response = await client.post("/v1/runs", json={"input": "Synthetische Testanfrage"}, headers=headers)
+                    response = await client.post("/v1/runs", json={"input": "Synthetische Testanfrage", "instructions": profile_instruction}, headers=headers)
                     result = await response.json()
                     self.assertEqual(response.status, 202, result)
                     async with asyncio.timeout(30):

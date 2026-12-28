@@ -13,6 +13,8 @@ import { Login } from './pages/Login'
 import { Models } from './pages/Models'
 import { Overview } from './pages/Overview'
 import { Playground } from './pages/Playground'
+import { Profiles } from './pages/Profiles'
+import { Results } from './pages/Results'
 import { Settings } from './pages/Settings'
 
 function ProtectedRoutes() {
@@ -57,6 +59,7 @@ export default function App() {
       <Route element={<AppShell key="user" />}>
         <Route path="assistant" element={<Assistant />} />
         <Route path="aufgaben" element={<Tasks scope="own" />} />
+        <Route path="ergebnisse/:id" element={<Results />} />
         <Route path="einstellungen" element={<Settings />} />
       </Route>
       <Route path="admin" element={<AdminRoute />}>
@@ -67,6 +70,7 @@ export default function App() {
         <Route path="integrationen" element={<Integrations />} />
         <Route path="agents" element={<Agents />} />
         <Route path="einstellungen" element={<Settings admin />} />
+        <Route path="profile" element={<Profiles />} />
         <Route path="playground" element={<Playground />} />
         <Route path="*" element={<NotFound />} />
       </Route>

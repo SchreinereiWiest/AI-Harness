@@ -46,6 +46,7 @@ export function view(row: Pick<InferenceRow, Exclude<keyof typeof metadata, 'age
     canRetry: own && !row.agentStep && terminal(row.status) && Boolean(row.payloadUntil && row.payloadUntil.getTime() > Date.now()),
     events,
     usage: {
+      finishReason: provider?.finishReason === 'length' ? 'length' : undefined,
       queueMs: elapsed(queueEnd, created), resourceWaitMs: queueEnd >= created ? resourceWait(events, created, queueEnd) : null,
       runtimeMs: started === undefined ? null : elapsed(stop, started),
       ttftMs: started === undefined || !row.firstOutputAt ? null : elapsed(row.firstOutputAt.getTime(), started),

@@ -197,7 +197,7 @@ in
       default = 65536;
     };
     output = lib.mkOption {
-      type = lib.types.ints.between 64 2048;
+      type = lib.types.ints.between 64 8192;
       default = 256;
     };
     modelCalls = lib.mkOption {

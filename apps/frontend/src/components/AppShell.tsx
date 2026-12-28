@@ -1,6 +1,6 @@
 import { Activity, ArrowLeftRight, ChevronLeft, LogOut, Menu, PanelsTopLeft, Settings } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
-import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { api } from '../api'
 import { useAuth } from '../auth/context'
 import { usePolling } from '../hooks/usePolling'
@@ -8,10 +8,35 @@ import { adminNavigation, rememberWorkspace, userNavigation } from '../navigatio
 import { Brand } from './Brand'
 import { Drawer } from './Drawer'
 import { ErrorState } from './States'
+import { Notifications } from './Notifications'
 import { ThemeToggle } from './Theme'
 
 export function AppShell({ admin = false }: { admin?: boolean }) {
   const location = useLocation()
+  const navigate = useNavigate()
+  const [online, setOnline] = useState(navigator.onLine)
+  const { data: voice } = usePolling(api.voiceStatus, 12000)
+  useEffect(() => {
+    const update = () => setOnline(navigator.onLine)
+    window.addEventListener('online', update)
+    window.addEventListener('offline', update)
+    return () => { window.removeEventListener('online', update); window.removeEventListener('offline', update) }
+  }, [])
+  useEffect(() => {
+    if (admin) return
+    const keys = (event: KeyboardEvent) => {
+      if (!event.altKey || !event.shiftKey || event.ctrlKey || event.metaKey || event.isComposing) return
+      if (event.code === 'KeyT') { event.preventDefault(); void navigate('/aufgaben') }
+      if (event.code === 'KeyV' && voice && (voice.stt || voice.tts)) {
+        event.preventDefault()
+        const query = new URLSearchParams(location.pathname === '/assistant' ? location.search : '')
+        query.set('voice', '1')
+        void navigate('/assistant?' + query)
+      }
+    }
+    window.addEventListener('keydown', keys)
+    return () => window.removeEventListener('keydown', keys)
+  }, [admin, location.pathname, location.search, navigate, voice])
   const { session, signOut } = useAuth()
   const [menuLocation, setMenuLocation] = useState<string>()
   const [collapsed, setCollapsed] = useState(false)
@@ -71,6 +96,8 @@ export function AppShell({ admin = false }: { admin?: boolean }) {
           <Activity size={17} aria-hidden /><span>{activity.approval ? `${activity.approval} ${activity.approval === 1 ? 'Freigabe' : 'Freigaben'}` :
             activity.active ? `${activity.active} aktiv` : activity.waiting ? `${activity.waiting} wartend` : 'Keine laufenden Aufgaben'}</span>
         </Link>}
+        {!online && <span className="offline-indicator" role="status">Offline</span>}
+        {!admin && <Notifications />}
         <ThemeToggle />
       </header>
       <main className={workView ? 'workspace-content chat-content' : 'workspace-content main-content'} id="main" tabIndex={-1}>

@@ -17,7 +17,7 @@ export interface ProviderUsage {
 
 type ProviderResult = { text: string | null; embeddings: number[][] | null; usage: ProviderUsage; toolCalls?: AgentToolCall[] }
 type Hooks = { delta: (text: string) => Promise<void>; dispatched: () => void }
-export type ProviderExecution = { keepAliveSeconds?: number }
+export type ProviderExecution = { keepAliveSeconds?: number; timeoutMs?: number }
 
 export interface InferenceProvider {
   readonly capabilities: readonly ('CHAT' | 'EMBED')[]
@@ -81,7 +81,7 @@ export async function readChat(body: AsyncIterable<Buffer>, delta: Hooks['delta'
 
   async function frame(line: string) {
     if (!line.trim()) return
-    if (line.length > 65536 || usage || ++frames > 12000) throw new RemoteFailure('invalid_response')
+    if (line.length > 65536 || usage || ++frames > 32768) throw new RemoteFailure('invalid_response')
     const raw = jsonObject(line)
     const result = chatFrame.safeParse(raw)
     if (!result.success || 'error' in raw) {
@@ -101,7 +101,7 @@ export async function readChat(body: AsyncIterable<Buffer>, delta: Hooks['delta'
     const content = result.data.message?.content
     if (content) {
       text += content
-      if (text.length > 100_000 || (limits && Buffer.byteLength(text) > 32768)) throw new RemoteFailure('invalid_response')
+      if (Buffer.byteLength(text) > 262144) throw new RemoteFailure('invalid_response')
       await delta(content)
     }
     if (result.data.done) usage = { ...providerUsage(raw), ...(raw.done_reason === 'length' ? { finishReason: 'length' as const } : {}) }
@@ -140,7 +140,7 @@ export async function readEmbeddings(body: AsyncIterable<Buffer>, count: number)
 }
 
 export function createOllamaInference(client: Pick<TargetClient, 'infer'>, config: InferenceConfig): InferenceProvider {
-  const budget = {
+  const defaults = {
     connect: config.INFERENCE_CONNECT_MS, header: config.INFERENCE_HEADER_MS,
     idle: config.INFERENCE_IDLE_MS, total: config.INFERENCE_TOTAL_MS,
   }
@@ -148,6 +148,7 @@ export function createOllamaInference(client: Pick<TargetClient, 'infer'>, confi
     capabilities: ['CHAT', 'EMBED'],
     residency: 'BOUNDED_TTL',
     async execute(url, model, input, signal, hooks, execution) {
+      const budget = { ...defaults, total: Math.min(defaults.total, execution?.timeoutMs ?? defaults.total) }
       const options = { num_ctx: input.contextTokens }
       const seconds = execution?.keepAliveSeconds
       if (seconds !== undefined && (!Number.isInteger(seconds) || seconds < 3 || seconds > 30)) throw new RemoteFailure('blocked')
@@ -165,8 +166,7 @@ export function createOllamaInference(client: Pick<TargetClient, 'infer'>, confi
           ...options, num_predict: input.outputTokens,
           ...('temperature' in input && input.temperature !== undefined ? { temperature: input.temperature } : {}),
         },
-      }, signal, budget, (body) => readChat(body, hooks.delta, agent
-        ? { tools: agent.tools, output: agent.outputTokens, context: agent.contextTokens } : undefined), hooks.dispatched)
+      }, signal, budget, (body) => readChat(body, hooks.delta, { tools: agent?.tools ?? [], output: input.outputTokens, context: input.contextTokens }), hooks.dispatched)
     },
   }
 }

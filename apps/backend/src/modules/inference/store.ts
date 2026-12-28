@@ -74,6 +74,15 @@ export function createJobStore(db: Database, config: InferenceConfig) {
       })
     }
     await tx.inferenceModelSwitch.deleteMany({ where: { job: { status: { notIn: [...queued] } } } })
+    const expiredResults = { OR: [
+      { job: { status: { notIn: [...queuedOrRunning] }, OR: [{ payloadUntil: null }, { payloadUntil: { lte: now } }] } },
+      { run: { status: { in: ['SUCCEEDED', 'FAILED', 'CANCELLED', 'INTERRUPTED'] as const },
+        OR: [{ payloadUntil: null }, { payloadUntil: { lte: now } }] } },
+    ] } satisfies Prisma.ConversationTurnWhereInput
+    await tx.resultArtifact.deleteMany({ where: { turn: expiredResults } })
+    await tx.voiceTurn.deleteMany({ where: { OR: [
+      { turnId: null, createdAt: { lt: new Date(now.getTime() - retention) } }, { turn: expiredResults },
+    ] } })
     await tx.inferenceJob.updateMany({
       where: { payloadUntil: { lte: now } },
       data: { request: Prisma.DbNull, text: null, embeddings: Prisma.DbNull, toolCalls: Prisma.DbNull, payloadUntil: null, revision: { increment: 1 } },
@@ -196,7 +205,7 @@ export function createJobStore(db: Database, config: InferenceConfig) {
             releaseUnconfirmed: timeline(row).some((event) => event.reason === 'MODEL_RELEASE_UNCONFIRMED'),
           })
           if (routing.selected) {
-            const { node, model, reserve, loaded, released, keepAliveSeconds } = routing.selected
+            const { node, model, reserve, loaded, released, keepAliveSeconds, timeoutMs } = routing.selected
             if (await configurationCurrent(tx, node)) {
               await tx.inferenceModelSwitch.deleteMany({ where: { jobId: row.id } })
               const phases = keepAliveSeconds === undefined ? [] : [
@@ -208,7 +217,7 @@ export function createJobStore(db: Database, config: InferenceConfig) {
                 decision: routing.reason, nodeId: node.id, nodeName: node.name, assignedDigest: model.digest,
                 worker, leaseUntil: new Date(now.getTime() + leaseMs), startedAt: now, reservedMiB: reserve,
               } })
-              return { job, input, url: node.inferenceUrl!, keepAliveSeconds }
+              return { job, input, url: node.inferenceUrl!, keepAliveSeconds, timeoutMs }
             }
           }
           let reason = routing.selected ? 'NODE_CONFIG_CHANGED' : routing.reason
@@ -276,12 +285,18 @@ export function createJobStore(db: Database, config: InferenceConfig) {
         return cancel(tx, row, 'CANCELLED_BY_USER')
       })
     },
-    async erase(id: string, userId: string) {
-      const { count } = await db.inferenceJob.updateMany({
-        where: { id, ownerId: userId, status: { notIn: [...queuedOrRunning] } },
-        data: { request: Prisma.DbNull, embeddings: Prisma.DbNull, toolCalls: Prisma.DbNull, text: null, payloadUntil: null, revision: { increment: 1 } },
+    erase(id: string, userId: string) {
+      return locked(async (tx) => {
+        const { count } = await tx.inferenceJob.updateMany({
+          where: { id, ownerId: userId, status: { notIn: [...queuedOrRunning] } },
+          data: { request: Prisma.DbNull, embeddings: Prisma.DbNull, toolCalls: Prisma.DbNull, text: null, payloadUntil: null, revision: { increment: 1 } },
+        })
+        if (count) {
+          await tx.resultArtifact.deleteMany({ where: { turn: { jobId: id, conversation: { ownerId: userId } } } })
+          await tx.voiceTurn.deleteMany({ where: { turn: { jobId: id, conversation: { ownerId: userId } } } })
+        }
+        return count === 1
       })
-      return count === 1
     },
     reconcile(nodeId: string) {
       return locked(async (tx) => {

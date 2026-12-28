@@ -9,6 +9,9 @@ export interface ModelPolicy {
   digest?: string
   kinds: JobKind[]
   maxContext: number
+  defaultOutput?: number
+  maxOutput?: number
+  timeoutMs?: number
   memoryMiB?: number
   residentMiB?: number
   exclusiveTest?: boolean
@@ -66,6 +69,7 @@ export interface InferenceOption {
 }
 
 export interface JobUsage {
+  finishReason?: 'length'
   queueMs: number | null
   resourceWaitMs?: number | null
   runtimeMs: number | null

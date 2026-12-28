@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import { z } from 'zod'
-import type { TaskCounts, TaskDetail, TaskScope, TaskStage, TaskSummary, User } from '@ai-harness/shared'
+import type { TaskCounts, TaskDetail, TaskScope, TaskStage, TaskSummary, TurnResolution, User } from '@ai-harness/shared'
 import { Prisma } from '../../../generated/prisma/client.js'
 import type { Database } from '../../db/client.js'
 import { ApiError } from '../../http/errors.js'
@@ -120,17 +120,25 @@ async function details(db: Database, refs: string[], scope: TaskScope, user: Use
   const own = scope === 'own'
   const jobs = refs.filter((ref) => ref.startsWith('job:')).map((ref) => ref.slice(4))
   const runs = refs.filter((ref) => ref.startsWith('run:')).map((ref) => ref.slice(4))
+  const turn = { select: { id: true, conversationId: true, resolution: true, voice: { select: { id: true, sttMs: true, ttsMs: true } } } }
+  function links(row: { conversationTurn: { id: string; conversationId: string; resolution: unknown; voice: TaskDetail['voice'] | null } | null }) {
+    return {
+      conversationId: own ? row.conversationTurn?.conversationId ?? null : null,
+      ...(row.conversationTurn ? { resolution: row.conversationTurn.resolution as TurnResolution | undefined,
+        ...(own ? { turnId: row.conversationTurn.id, voice: row.conversationTurn.voice ?? undefined } : {}) } : {}),
+    }
+  }
   const [jobRows, runRows] = await Promise.all([
     jobs.length ? db.inferenceJob.findMany({ where: { id: { in: jobs }, ownerId: own ? user.id : undefined },
-      select: { ...metadata, conversationTurn: { select: { conversationId: true } } } }) : [],
+      select: { ...metadata, conversationTurn: turn } }) : [],
     runs.length ? db.agentRun.findMany({ where: { id: { in: runs }, session: own ? { ownerId: user.id } : undefined },
-      include: { ...runDetails, conversationTurn: { select: { conversationId: true } } } }) : [],
+      include: { ...runDetails, conversationTurn: turn } }) : [],
   ])
   return [
     ...jobRows.map((row): TaskDetail => ({ type: 'job', job: jobView(row, user.id, !own),
-      conversationId: own ? row.conversationTurn?.conversationId ?? null : null })),
+      ...links(row) })),
     ...runRows.map((row): TaskDetail => ({ type: 'run', run: runView(row, user.id, !own),
-      conversationId: own ? row.conversationTurn?.conversationId ?? null : null })),
+      ...links(row) })),
   ]
 }
 

@@ -1,0 +1,15 @@
+{
+  "id": "/",
+  "name": "AI Harness",
+  "short_name": "AI Harness",
+  "lang": "de",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#141c26",
+  "background_color": "#141c26",
+  "icons": [
+    { "src": "/harness-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/harness-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

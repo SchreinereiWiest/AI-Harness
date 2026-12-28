@@ -87,7 +87,7 @@ def safe_status(identifier, result):
     if state not in TERMINAL and state not in ("queued", "running", "waiting_for_approval", "waiting_for_tool"):
         state = "unknown"
     output = result.get("output")
-    if state == "completed" and (not isinstance(output, str) or len(output.encode()) > 32768):
+    if state == "completed" and (not isinstance(output, str) or len(output.encode()) > 262144):
         state, output = "failed", None
     status = {"run_id": identifier, "status": state}
     if state == "completed":
@@ -173,7 +173,8 @@ class RunAdapter:
         if self.ready:
             caps["harness_bridge"] = {"contract": "run-bound-v1", "pin": BRIDGE_PIN, "model_gateway_only": True,
                                        "effective_tools": self.settings.tools, "autonomous_jobs": False,
-                                       "run_timeout_seconds": self.settings.timeout}
+                                       "run_timeout_seconds": self.settings.timeout, "max_output_tokens": self.settings.output,
+                                       "profile_instructions": True}
         return web.json_response(caps)
 
     async def toolsets(self, _request):
@@ -189,8 +190,12 @@ class RunAdapter:
         if request.content_type != "application/json":
             raise Refusal()
         data = strict_json(await request.read())
-        if (not isinstance(data, dict) or set(data) != {"input"} or not isinstance(data["input"], str) or
+        if (not isinstance(data, dict) or set(data) - {"input", "instructions"} or not isinstance(data.get("input"), str) or
                 not data["input"].strip() or len(data["input"].encode("utf-8")) > 8192):
+            raise Refusal()
+        if "instructions" in data and (not isinstance(data["instructions"], str) or
+                                       not data["instructions"].strip() or
+                                       len(data["instructions"]) > 4096 or len(data["instructions"].encode("utf-8")) > 8192):
             raise Refusal()
         digest = fingerprint(data)
         async with self.slot:

@@ -3,6 +3,7 @@ import type {
   NodeModels, ReadinessResponse, SessionResponse, InferenceOption, InferenceOverview, InferenceRequest, JobView, JobResult,
   AgentDefinitionView, AgentRunView, AgentSessionView, ChatCapability, ChatMode, ChatTurn, ConversationSnapshot,
   ConversationSummary, Page, TaskCounts, TaskDetail, TaskScope, TaskSummary,
+  Artifact, ArtifactContent, AssistantOptions, AssistantProfile, ChatSubmission, Notice, SpeechTranscript, VoiceStatus, WorkspacePreferences,
 } from '@ai-harness/shared'
 
 export class ApiError extends Error {
@@ -18,9 +19,21 @@ export class ApiError extends Error {
   }
 }
 
+async function audioRequest(path: string, options: RequestInit) {
+  const response = await fetch('/api' + path, { credentials: 'same-origin', ...options })
+  if (response.status === 401 && !options.signal?.aborted) window.dispatchEvent(new Event('harness-session-expired'))
+  if (!response.ok) {
+    const failure = await response.json().catch(() => undefined) as ApiErrorResponse | undefined
+    throw new ApiError(response.status, failure?.error?.code ?? 'REQUEST_FAILED', response.headers.get('X-Request-Id'))
+  }
+  if (response.headers.get('Content-Type') !== 'audio/wav') throw new ApiError(502, 'SPEECH_INVALID_RESPONSE', null)
+  return response.blob()
+}
+
 async function request<T>(
   path: string, options?: RequestInit, acceptedStatus?: number,
 ): Promise<T> {
+  if (options?.method && options.method !== 'GET' && !navigator.onLine) throw new ApiError(503, 'OFFLINE', null)
   const response = await fetch(`/api${path}`, { credentials: 'same-origin', ...options })
   if (response.status === 401 && !options?.signal?.aborted && !path.startsWith('/auth/')) window.dispatchEvent(new Event('harness-session-expired'))
   if (response.status === 204) return undefined as T
@@ -49,6 +62,33 @@ function payload(method: 'POST' | 'PUT' | 'PATCH', input: object, key?: string):
 const chat = (id: string) => `/conversations/${encodeURIComponent(id)}`
 
 export const api = {
+  assistantOptions: (signal: AbortSignal) => request<AssistantOptions>('/conversations/options', { signal }),
+  profiles: (signal: AbortSignal) => request<AssistantProfile[]>('/profiles', { signal }),
+  profileRevisions: (id: string, signal?: AbortSignal) => request<{ version: number; settings: Omit<AssistantProfile, 'id' | 'version' | 'enabled'> }[]>(
+    '/profiles/' + encodeURIComponent(id) + '/revisions', { signal }),
+  testProfile: (id: string, text: string, key: string) => request<{ id: string }>('/profiles/' + encodeURIComponent(id) + '/test', payload('POST', { text, key })),
+  saveProfile: ({ id, ...value }: AssistantProfile) => request<AssistantProfile>('/profiles/' + encodeURIComponent(id), payload('PUT', value)),
+  results: (turn: string, signal?: AbortSignal) => request<{ id: string; title: string; kind: string; version: number }[]>(
+    '/results/turns/' + encodeURIComponent(turn), { signal }),
+  result: (id: string, signal?: AbortSignal, version?: number) => request<Artifact>(
+    '/results/' + encodeURIComponent(id) + (version ? '?version=' + version : ''), { signal }),
+  createResult: (turn: string, result: { id: string; title: string; content: ArtifactContent }) =>
+    request<Artifact>('/results/turns/' + encodeURIComponent(turn), payload('POST', result)),
+  updateResult: (id: string, version: number, content: ArtifactContent) =>
+    request<Artifact>('/results/' + encodeURIComponent(id), payload('PUT', { version, content })),
+  eraseResult: (id: string) => request<void>('/results/' + encodeURIComponent(id), { method: 'DELETE' }),
+  notices: (signal: AbortSignal) => request<Notice[]>('/notifications', { signal }),
+  readNotices: (keys: string[]) => request<void>('/notifications/read', payload('POST', { keys })),
+  preferences: (signal: AbortSignal) => request<WorkspacePreferences>('/notifications/preferences', { signal }),
+  savePreferences: (value: WorkspacePreferences) => request<WorkspacePreferences>('/notifications/preferences', payload('PUT', value)),
+  voiceStatus: (signal: AbortSignal) => request<VoiceStatus>('/voice/status', { signal }),
+  transcribe: (chat: string, id: string, wave: Blob, signal: AbortSignal) => request<SpeechTranscript & { voiceId: string }>(
+    '/voice/conversations/' + encodeURIComponent(chat) + '/stt/' + encodeURIComponent(id),
+    { method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: wave, signal }),
+  speechPhrases: (turn: string, signal: AbortSignal) => request<{ count: number; voice: string }>(
+    '/voice/turns/' + encodeURIComponent(turn) + '/phrases', { signal }),
+  speechPhrase: (turn: string, part: number, voice: string, signal: AbortSignal) => audioRequest(
+    '/voice/turns/' + encodeURIComponent(turn) + '/phrases/' + part, { method: 'POST', headers: { 'X-Voice': voice }, signal }),
   chatCapabilities: (signal: AbortSignal) => request<ChatCapability[]>('/conversations/capabilities', { signal }),
   conversations: (query: URLSearchParams, signal: AbortSignal) => request<Page<ConversationSummary>>(`/conversations?${query}`, { signal }),
   conversation: (id: string, signal?: AbortSignal) => request<ConversationSnapshot>(chat(id), { signal }),
@@ -57,7 +97,7 @@ export const api = {
   createChat: (id: string, mode: ChatMode, forkedFromId?: string) => request<ConversationSummary>('/conversations', payload('POST', { id, mode, forkedFromId })),
   updateChat: (id: string, changes: { title?: string; archived?: boolean }) => request<ConversationSummary>(chat(id), payload('PATCH', changes)),
   eraseChat: (id: string) => request<void>(chat(id), { method: 'DELETE' }),
-  sendChat: (id: string, input: { text: string } | { action: 'retry' | 'regenerate'; turnId: string }, key: string) =>
+  sendChat: (id: string, input: ChatSubmission, key: string) =>
     request<ChatTurn>(`${chat(id)}/turns`, payload('POST', input, key)),
   cancelTurn: (id: string, turn: string) => request<void>(`${chat(id)}/turns/${encodeURIComponent(turn)}/cancel`, { method: 'POST' }),
   tasks: (query: string, signal: AbortSignal) => request<Page<TaskSummary>>(`/tasks?${query}`, { signal }),

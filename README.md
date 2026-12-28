@@ -329,3 +329,26 @@ Die Bridge ruft `POST /api/agent-gateway/v1/chat/completions` mit ihrem Bearer, 
 ### Abnahme
 
 `pnpm test` mit `TEST_DATABASE_URL` für eine isolierte, migrierte PostgreSQL-Instanz prüft den Hermes-Contract, Idempotenz, Wiederverbindung, M2-Claims, Eigentümerschaft und synthetische Freigaben. Der eingesetzte Node-Adapter und der reale Hermes-Pin werden separat durch den Betreiber geprüft. Dazu gehört ein Lauf mit gemessenem lokalem Modell und einem synthetischen Tool, ein bestätigter Abbruch, ein Test mit abgelehnter Freigabe und ein Neustart mit laufendem oder unklarem Run. Erst danach die Runtime unter **Integrationen** prüfen und aktivieren.
+
+## Assistant-Arbeitsplatz
+
+Der Assistant löst **Automatisch**, **Schnell**, **Agent**, **Analyse** und für freigegebene Textprofile **Kreativ** serverseitig auf. Die Auftragsdetails zeigen Profilversion, Modell und Ausgabelimit. Eine Modellwahl bindet den Turn an eine freigegebene Referenz. Automatik bevorzugt bei mehrstufigen Aufgaben einen verfügbaren lokalen Agent ohne Tools und bei Analysefragen ein geeignetes Modell mit größerem Budget. Werkzeuge und Genehmigungen bleiben an den vorhandenen Hermes-Vertrag gebunden. Die sechs Profilvorlagen sind im Admin-Bereich editierbar. Prompt-Revisionen gelten ab dem nächsten Turn. Bei direkter Inferenz gehen Rollen- und Stilvorgaben als M2-Systemnachricht ein. Für Hermes-Profile mit eigenem Prompt setzt der Betreiber `profilePrompts: true` in `AGENT_RUNTIME`. Der Handshake verlangt dann die Fähigkeit `profile_instructions`. Der Worker lädt die unveränderliche Profilversion und reicht die Instruktion über das native `instructions`-Feld ein. Tool- und Datenfreigaben folgen weiterhin der Laufzeit-Policy.
+
+Die Modellrichtlinie unterstützt `defaultOutput`, `maxOutput` und `timeoutMs`. Freigaben werden beim Einreihen und bei der Scheduler-Admission geprüft. **Nur neue Nachricht verwenden** bietet bei Kontextdruck einen expliziten Modus mit erhaltenem Chatverlauf. **Fortsetzen** startet nach einem modellseitigen Längenlimit einen neuen Turn mit einem begrenzten Abschnitt der letzten Antwort.
+
+**Ergebnisse** öffnen im Desktopchat rechts und mobil als Drawer. Die ursprüngliche Antwort wird aus dem bestehenden Auftragsdatensatz gelesen. Variationen als Markdown, Entwurf, Code, Liste oder Tabelle werden als eigene Ergebnisse gespeichert. Tabellen erwarten Tabulatoren zwischen Spalten und lassen sich als CSV exportieren. Entwurfsänderungen erzeugen eine neue Version. Der Link **Im neuen Chat verwenden** bindet die gewählte Version als lokale Referenz ein. Vorschau, Download und IDs laufen über das eigene Konto. Datei-, Bild- und App-Uploads gehören zu M5. Freigabekarten im Chat und in **Aufgaben** verwenden dieselbe serverseitige Run-/Argumentbindung.
+
+Sind STT oder TTS freigegeben, öffnet **Sprachdialog** denselben Chat. **Diktieren** setzt das finale Transkript in die Texteingabe. Im fokussierten Sprachdialog bleibt das Transkript vor dem Senden bearbeitbar. Mikrofonaufnahme benötigt einen Klick und eine sichere Browser-Verbindung. Lokales Web Audio erzeugt kanonisches Mono-WAV mit 16 kHz und 16 Bit. Das Aufnahmelimit beträgt höchstens 30 Sekunden. Die Bridge verarbeitet fertige Audiodateien im Arbeitsspeicher. PostgreSQL enthält Verweise und gemessene Zeiten. **Vorlesen** nutzt kurze vollständige Sätze der sichtbaren Antwort und gibt WAV-Phrasen in Reihenfolge wieder. Audio-Stopp, Lautstärke und Auftragsabbruch sind getrennt. VAD, Barge-in, Daueraufnahme und Home Assistant bleiben spätere Arbeitspakete.
+
+**Mitteilungen** zeigen eigene abgeschlossene, fehlgeschlagene und freigabepflichtige Hauptaufträge. Die Ereignisse verwenden stabile Schlüssel und die Lesemarkierung synchronisiert sich mit dem Konto. Der Verlauf umfasst bis zu 100 Einträge aus 30 Tagen. Unter **Einstellungen** lassen sich Profil, Ausgabe, Stimme, automatische Wiedergabe im offenen Sprachdialog und Mitteilungskategorien wählen. Installation läuft über den Browser oder auf iOS über das Teilen-Menü. Die App arbeitet online. Private Antworten, Transkripte und Audiodaten landen in keinem Offline-Cache. Benachrichtigungen bei geschlossener App setzen einen späteren Web-Push-Vertrag voraus.
+
+| Aktion | Tastatur |
+| --- | --- |
+| Neuer Chat im Assistant | Alt + Umschalt + N |
+| Chatverlauf durchsuchen | Alt + Umschalt + F |
+| Aufgaben öffnen | Alt + Umschalt + T |
+| Sprachansicht öffnen | Alt + Umschalt + V |
+
+Die lokale Abnahme umfasst Firefox im Desktop- und schmalen Viewport mit simuliertem Mikrofon, HTTPS-Speech-Mock, Test-PostgreSQL und einem regulären M2-Auftrag. Der gepinnte native Hermes-Adapter wurde separat mit synthetischen Modell- und Werkzeugantworten getestet. Die Installation auf Android und iOS sowie die Prüfung mit realen Ollama-, Whisper- und Piper-Diensten erfolgen im Betreiberfenster.
+
+[Konfiguration und Betreiberabnahme](docs/kubernetes.md#8-assistant-arbeitsplatz-und-speech-bridge) · [Browser-Installation](https://developer.mozilla.org/en-US/docs/Web/Progressive_web_apps/Guides/Making_PWAs_installable)

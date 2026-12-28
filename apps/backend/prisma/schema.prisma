@@ -23,6 +23,8 @@ model User {
   agentSessions AgentSession[]
   agentRequestKeys AgentRequestKey[]
   conversations Conversation[]
+  workspacePreferences Json @default("{}")
+  notifications NotificationRead[]
 }
 
 model Session {
@@ -281,6 +283,7 @@ model Conversation {
   createdAt      DateTime         @default(now())
   updatedAt      DateTime         @updatedAt
   turns          ConversationTurn[]
+  voiceTurns     VoiceTurn[]
 
   @@index([ownerId, archivedAt, updatedAt, id])
 }
@@ -299,6 +302,73 @@ model ConversationTurn {
   run            AgentRun?     @relation(fields: [runId], references: [id], onDelete: Cascade)
   createdAt      DateTime      @default(now())
 
+  resolution     Json?
+  resultHidden   Boolean @default(false)
+  artifacts      ResultArtifact[]
+  voice          VoiceTurn?
+
   @@unique([conversationId, requestKey])
   @@unique([conversationId, sequence])
+}
+
+model AssistantProfile {
+  id        String @id
+  enabled   Boolean @default(true)
+  version   Int @default(1)
+  revisions AssistantProfileRevision[]
+}
+
+model AssistantProfileRevision {
+  profileId String
+  profile   AssistantProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  version   Int
+  settings  Json
+  createdAt DateTime @default(now())
+
+  @@id([profileId, version])
+}
+
+model ResultArtifact {
+  id        String @id @default(uuid()) @db.Uuid
+  turnId    String @db.Uuid
+  turn      ConversationTurn @relation(fields: [turnId], references: [id], onDelete: Cascade)
+  kind      String
+  title     String
+  version   Int @default(1)
+  createdAt DateTime @default(now())
+  revisions ResultRevision[]
+
+  @@index([turnId])
+}
+
+model ResultRevision {
+  artifactId String @db.Uuid
+  artifact ResultArtifact @relation(fields: [artifactId], references: [id], onDelete: Cascade)
+  version Int
+  content Json
+  createdAt DateTime @default(now())
+
+  @@id([artifactId, version])
+}
+
+model VoiceTurn {
+  id             String @id @db.Uuid
+  conversationId String @db.Uuid
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  turnId         String? @unique @db.Uuid
+  turn           ConversationTurn? @relation(fields: [turnId], references: [id], onDelete: Cascade)
+  sttMs          Int
+  ttsMs          Int?
+  createdAt      DateTime @default(now())
+
+  @@index([conversationId, createdAt])
+}
+
+model NotificationRead {
+  ownerId String @db.Uuid
+  owner   User @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  key     String
+  readAt  DateTime @default(now())
+
+  @@id([ownerId, key])
 }

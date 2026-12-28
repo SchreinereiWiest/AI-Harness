@@ -40,3 +40,9 @@ PYTHONPATH=apps/node-adapter/src python3.14 -m unittest discover -s apps/node-ad
 Python benötigt `aiohttp` aus der gepinnten Virtualenv. Für den nativen Test werden zusätzlich `HARNESS_TEST_PYTHON` (deren Interpreter), `HARNESS_TEST_CLOSURE` (Datei `store-paths` der Nix-Closure) und `HARNESS_TEST_BWRAP` gesetzt. Sie sind als `python`, `closure` und `bubblewrap` am Paket verfügbar. Der Test startet lokales Mock-HTTPS und native Run-Verarbeitung in einer kurzlebigen Namespace. `HARNESS_TEST_TEXT_ONLY=1` prüft die reine Textkonfiguration. Ohne diese Variable wird zusätzlich der native Tool-Dispatch mit synthetischen Ergebnissen geprüft. Keine echten Provider oder produktiven Dienste sind an den Tests beteiligt.
 
 Die [NixOS-Konfiguration, TLS-Pfade und Live-Checkliste](../../infrastructure/nixos/README.md) richten sich an den Betreiber.
+
+### Assistant-Profilinstruktionen
+
+Die Capability `profile_instructions: true` bestätigt das optionale `instructions`-Feld von `POST /v1/runs`. Der Adapter nimmt es über dieselbe authentisierte und idempotente Dispatch-Route entgegen. Der native gepinnte Run übergibt die Instruktion als ephemeren System-Prompt an die geprüfte Agent-Factory. Im Provider-Callback bleibt sie eine Systemnachricht. Der Node-Adapter-Test über TLS prüft diese Rollentrennung anhand einer synthetischen Instruktion. Der Ledger verwendet weiterhin nur den Dispatch-Fingerprint. Alle Werkzeug-, Sandbox- und Netzfreigaben gelten für diesen Run.
+
+`max_output_tokens` meldet die tatsächlich konfigurierte pro-Aufruf-Grenze. Betreiber können bis zu 8.192 Tokens konfigurieren. Der Harness begrenzt zusätzlich Modellpolicy, Kontext und Agent-Gesamtbudget.

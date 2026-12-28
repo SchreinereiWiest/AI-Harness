@@ -9,7 +9,7 @@ import type { ComputeModule } from '../compute/index.js'
 import { inferenceConfiguration } from '../compute/registry.js'
 import { nodeBlockReason, policyFor, snapshots } from './routing.js'
 import { createJobStore, queued, running, terminal, type InferenceRow } from './store.js'
-import { parseInferenceRequest, readInferenceConfig } from './validation.js'
+import { maxOutput, parseInferenceRequest, readInferenceConfig } from './validation.js'
 import { metadata, nodeStatuses, view } from './views.js'
 
 const jobId = z.uuid()
@@ -64,7 +64,7 @@ export function createInferenceRouter(
     const policy = node && inferenceConfiguration(node).models.find((entry) => entry.name === input.model.name &&
       (!entry.digest || entry.digest === input.model.digest))
     if (!policy || !policy.kinds.includes(input.kind) || input.contextTokens > policy.maxContext ||
-      (input.kind === 'CHAT' && input.thinking && !policy.thinking)) {
+      (input.kind === 'CHAT' && ((input.thinking && !policy.thinking) || input.outputTokens > maxOutput(policy)))) {
       throw new ApiError(422, 'MODEL_NOT_ELIGIBLE', 'The model does not permit the selected parameters.')
     }
   }

@@ -1,3 +1,4 @@
+import { ApprovalCard } from '../components/ApprovalCard'
 import { Activity, ArrowDown, ArrowLeft, ArrowUpRight, Bot, ChevronRight, CircleCheck, Clock3, Filter, Flag, Layers3,
   Search, ShieldCheck, X, Zap } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
@@ -178,10 +179,15 @@ export function TaskInspector({ detail, open, scope, close, refresh, now }: { de
       <div><dt>{view.startedAt ? 'Laufzeit' : 'Wartezeit'}</dt><dd>{elapsed(view, now)}</dd></div>
       {view.startedAt && <div><dt>Wartezeit</dt><dd>{elapsed({ createdAt: view.createdAt, startedAt: null, finishedAt: view.startedAt }, now)}</dd></div>}
       {view.finishedAt && <div><dt>Beendet</dt><dd>{formattedTime(view.finishedAt)}</dd></div>}
+      {detail.voice && <><div><dt>Transkription</dt><dd>{detail.voice.sttMs} ms</dd></div>
+        {detail.voice.ttsMs !== null && <div><dt>Erste TTS-Phrase</dt><dd>{detail.voice.ttsMs} ms</dd></div>}</>}
+      {detail.resolution && <div><dt>Profil</dt><dd>{detail.resolution.profileName} · Version {detail.resolution.profileVersion}</dd></div>}
+      {detail.resolution && <div><dt>Modell / Ausgabelimit</dt><dd>{detail.resolution.model} · {detail.resolution.output} Tokens</dd></div>}
     </dl>
     <div className="inspector-links">
       {own && detail.conversationId && <Link className="text-link" to={`/assistant?chat=${detail.conversationId}`}>Chat öffnen <ArrowUpRight size={14} aria-hidden /></Link>}
       {own && kind === 'job' && !detail.conversationId && <Link className="text-link" to={`/assistant?job=${id}`}>Ausgabe öffnen</Link>}
+      {own && detail.turnId && view.status === 'SUCCEEDED' && <Link className="text-link" to={'/ergebnisse/' + detail.turnId}>Ergebnis öffnen</Link>}
       {source && <Link className="text-link" to={source} onClick={(event) => { event.preventDefault(); open(`${kind}:${view.retryOfId}`) }}>Ursprung öffnen</Link>}
     </div>
     {detail.type === 'job' ? <>
@@ -204,14 +210,7 @@ export function TaskInspector({ detail, open, scope, close, refresh, now }: { de
           {step.jobId ? <button className="child-task" type="button" onClick={() => open(`job:${step.jobId}`)}>
             <Layers3 size={17} aria-hidden /><span>{step.kind === 'MODEL' ? 'Modellaufruf' : step.name}<small>{taskReason(step.reason ?? step.state)}</small></span><ChevronRight size={15} aria-hidden />
           </button> : <p>{step.kind === 'TOOL' ? 'Werkzeug' : 'Modell'} · {step.name} · {taskReason(step.state)}</p>}
-          {own && step.approval?.state === 'PENDING' && <div className="approval-callout">
-            <h4>Werkzeugfreigabe</h4>
-            {step.arguments != null && <pre>{JSON.stringify(step.arguments, null, 2)}</pre>}
-            <p>Gültig bis {formattedTime(step.approval.expiresAt)}</p>
-            <div className="action-row"><button type="button" className="button primary" disabled={busy}
-              onClick={() => void act(() => api.approveAgent(id, step.id, true))}>Einmal freigeben</button>
-              <button type="button" className="button secondary" disabled={busy} onClick={() => void act(() => api.approveAgent(id, step.id, false))}>Ablehnen</button></div>
-          </div>}
+          {own && step.approval?.state === 'PENDING' && <ApprovalCard run={id} step={step} now={now} changed={refresh} />}
           {own && step.result != null && <details><summary>Schrittergebnis</summary><pre>{JSON.stringify(step.result, null, 2)}</pre></details>}
         </li>)}</ol>
       </div>}

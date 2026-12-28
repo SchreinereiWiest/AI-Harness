@@ -61,16 +61,16 @@ type BodyReader<T> = (body: AsyncIterable<Buffer>) => Promise<T>
 type RequestBudget = { total: number; connect?: number; idle?: number; header?: number }
 export const runtimeId = /^[A-Za-z0-9_-]{1,128}$/
 type HermesOperation = 'models' | 'capabilities' | 'toolsets' | 'submit' | 'status' | 'events' | 'stop' | 'cancel'
-type ExchangeOptions = { statuses: number[]; headers?: Record<string, string>; sse?: boolean }
+type ExchangeOptions = { statuses: number[]; bridge?: boolean; contentType?: string; headers?: Record<string, string>; sse?: boolean }
 
 export function createTargetClient(policy: TargetPolicy, timeoutMs: number, resolve: ResolveTarget = resolveTarget) {
   async function exchange<T>(
     service: TargetService, baseUrl: string, path: string, parent: AbortSignal,
-    budget: RequestBudget, limit: number, consume: BodyReader<T>, body?: string, dispatched?: () => void,
+    budget: RequestBudget, limit: number, consume: BodyReader<T>, body?: string | Buffer, dispatched?: () => void,
     options: ExchangeOptions = { statuses: [200] },
   ) {
     const target = policy.ruleFor(service, baseUrl)
-    if (!target || ((service === 'inference' || service === 'hermes') && (target.url.protocol !== 'https:' || !target.token))) {
+    if (!target || ((service === 'inference' || service === 'hermes' || service === 'speech') && (target.url.protocol !== 'https:' || !target.token))) {
       throw new RemoteFailure('blocked')
     }
 
@@ -117,13 +117,14 @@ export function createTargetClient(policy: TargetPolicy, timeoutMs: number, reso
           try {
             const status = response.statusCode ?? 0
             if (status === 401 || status === 403) throw new RemoteFailure('unauthorized')
-            if (status >= 500) throw new RemoteFailure('unreachable')
+            if (status >= 500 && !options.bridge) throw new RemoteFailure('unreachable')
             if (!options.statuses.includes(status) || Number(response.headers['content-length']) > limit ||
+                (status === 200 && options.contentType && response.headers['content-type']?.split(';')[0] !== options.contentType) ||
                 (options.sse && !/^text\/event-stream(?:;|$)/i.test(response.headers['content-type'] ?? ''))) {
               throw new RemoteFailure('invalid_response')
             }
             resolveBody({ status, replayed: response.headers['idempotency-replayed'] === 'true',
-              value: await consume(bounded(response, limit)) })
+              value: await consume(bounded(response, status === 200 ? limit : Math.min(limit, 4096))) })
           } catch (error) {
             reject(error)
             response.destroy()
@@ -169,8 +170,14 @@ export function createTargetClient(policy: TargetPolicy, timeoutMs: number, reso
       return (await exchange('inference', baseUrl, operations[operation], signal, budget, 4 * limitBytes,
         consume, JSON.stringify(payload), dispatched)).value
     },
+    speech<T>(baseUrl: string, operation: 'health' | 'capabilities' | 'stt' | 'tts', signal: AbortSignal,
+      budget: number, consume: BodyReader<T>, body?: Buffer | string) {
+      return exchange('speech', baseUrl, '/' + operation, signal, { total: budget, connect: 2000 }, 8 * limitBytes,
+        consume, body, undefined, { bridge: true, contentType: operation === 'tts' ? 'audio/wav' : 'application/json', statuses: [200, 400, 413, 415, 422, 429, 500, 502, 503, 504],
+          headers: operation === 'stt' ? { 'Content-Type': 'audio/wav' } : operation === 'tts' ? { Accept: 'audio/wav' } : undefined })
+    },
     hermes<T>(baseUrl: string, operation: HermesOperation, signal: AbortSignal, consume: BodyReader<T>,
-      options: { id?: string; cursor?: string; submit?: { input: string; key: string; delegation: string } } = {},
+      options: { id?: string; cursor?: string; submit?: { input: string; key: string; delegation: string; instructions?: string } } = {},
     ) {
       let path: string
       let body: string | undefined
@@ -187,7 +194,9 @@ export function createTargetClient(policy: TargetPolicy, timeoutMs: number, reso
             throw new RemoteFailure('blocked')
           }
           path = '/v1/runs'
-          body = JSON.stringify({ input: options.submit.input })
+          const { input, instructions } = options.submit
+          if (instructions && (instructions.length > 4096 || Buffer.byteLength(instructions) > 8192)) throw new RemoteFailure('blocked')
+          body = JSON.stringify({ input, ...(instructions ? { instructions } : {}) })
           headers['Idempotency-Key'] = options.submit.key
           headers['X-Harness-Delegation'] = options.submit.delegation
           statuses = [202, 409, 429]

@@ -16,7 +16,7 @@ export function createWorker(store: JobStore, compute: ComputeModule, provider: 
   let nextPoll = 0
 
   async function execute(claim: NonNullable<Awaited<ReturnType<JobStore['claim']>>>, controller: AbortController) {
-    const { job, input, url, keepAliveSeconds } = claim
+    const { job, input, url, keepAliveSeconds, timeoutMs } = claim
     const deadline = job.runUntil && AbortSignal.timeout(Math.max(0, job.runUntil.getTime() - Date.now()))
     const signal = deadline ? AbortSignal.any([controller.signal, deadline]) : controller.signal
     let text = ''
@@ -53,7 +53,7 @@ export function createWorker(store: JobStore, compute: ComputeModule, provider: 
           }
           signal.throwIfAborted()
         },
-      }, { keepAliveSeconds })
+      }, { keepAliveSeconds, timeoutMs })
       const empty = input.kind === 'CHAT' && !result.text?.trim() && !result.toolCalls?.length
       const callbackExpired = Boolean(job.runUntil && job.runUntil.getTime() <= Date.now())
       await store.complete(job.id, identity, {

@@ -59,7 +59,7 @@ export function createAgentStore(db: Database, config: AgentConfig | null, reten
     payload: null, worker: null, leaseUntil: null,
   })
   async function enqueue(tx: Tx, ownerId: string, key: string, input: {
-    sessionId?: string; text?: string; retryOfId?: string; context?: { user: string | null; assistant: string | null }[];
+    sessionId?: string; text?: string; retryOfId?: string; exactContext?: boolean; context?: { user: string | null; assistant: string | null }[];
   }) {
     const hash = fingerprint(input)
     const replay = await tx.agentRequestKey.findUnique({ where: { ownerId_key: { ownerId, key } } })
@@ -97,8 +97,11 @@ export function createAgentStore(db: Database, config: AgentConfig | null, reten
       orderBy: { createdAt: 'desc' }, take: 2, select: { input: true, output: true } })).reverse().map(({ input, output }) => ({ user: input, assistant: output }))
     // Verlauf wird begrenzt aus eigenen, noch aufbewahrten Läufen aufgebaut.
     const payload = JSON.stringify({ instruction: 'Antworte standardmäßig auf Deutsch.',
-      history: recent.map((entry) => ({ user: entry.user?.slice(0, 400), assistant: entry.assistant?.slice(0, 600) })),
+      history: input.exactContext ? recent : recent.map((entry) => ({ user: entry.user?.slice(0, 400), assistant: entry.assistant?.slice(0, 600) })),
       user: text })
+    if (Buffer.byteLength(payload) > 8192) {
+      throw new ApiError(422, 'CHAT_CONTEXT_LIMIT', 'The agent payload is too large.')
+    }
     const id = randomUUID()
     const row = await tx.agentRun.create({ data: {
       id, sessionId: session.id, input: text, payload, idempotencyKey: id, fingerprint: hash, profile: config.signature,

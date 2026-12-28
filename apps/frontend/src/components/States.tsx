@@ -3,6 +3,22 @@ import type { ReactNode } from 'react'
 import { ApiError } from '../api'
 
 const errorMessages: Record<string, string> = {
+  OFFLINE: 'Offline. Die Änderung wurde nicht gesendet.',
+  ASSISTANT_CLARIFY: 'Bitte formuliere die Anfrage ohne Zugangsdaten oder externe Weitergabe.',
+  ASSISTANT_ROUTE_UNAVAILABLE: 'Für Profil, Modus und Ausgabelimit gibt es keine freigegebene lokale Route.',
+  CHAT_CONTEXT_LIMIT: 'Der Verlauf passt mit diesem Ausgabelimit nicht ins Kontextfenster. Wähle unter Parameter „Nur neue Nachricht verwenden“ oder reduziere das Ausgabelimit.',
+  INVALID_ASSISTANT_PROFILE: 'Prüfe Profilkennung, Modi, System-Prompt und Ausgabelimits.',
+  PROFILE_CHANGED: 'Das Profil wurde inzwischen geändert. Lade die aktuelle Version.',
+  RESULT_NOT_FOUND: 'Dieses Ergebnis ist für dein Konto nicht verfügbar.',
+  INVALID_ARTIFACT: 'Format oder Inhalt des Ergebnisses ist ungültig.',
+  ARTIFACT_CHANGED: 'Für dieses Ergebnis liegt eine andere Version vor.',
+  SPEECH_UNAVAILABLE: 'Die lokale Sprachfunktion ist gerade nicht verfügbar.',
+  SPEECH_BUSY: 'Die Sprachfunktion verarbeitet bereits einen Auftrag.',
+  SPEECH_SILENCE: 'Es wurde keine verständliche Sprache erkannt.',
+  SPEECH_TOO_LARGE: 'Die Aufnahme überschreitet das Zeit- oder Größenlimit.',
+  SPEECH_INVALID_WAV: 'Der Browser hat ein ungültiges Audioformat geliefert.',
+  SPEECH_TIMEOUT: 'Die Sprachoperation hat ihr Zeitlimit erreicht.',
+  VOICE_ALREADY_PROCESSED: 'Diese Aufnahme wurde bereits verarbeitet. Starte bei Bedarf eine neue Aufnahme.',
   CONVERSATION_NOT_FOUND: 'Dieser Chat ist für dein Konto nicht verfügbar.',
   CHAT_RATE_LIMIT: 'Zu viele Chat-Aktionen. Versuche es in einer Minute erneut.',
   CHAT_BUSY: 'In diesem Chat läuft bereits eine Aufgabe. Warte auf den Abschluss oder brich sie ab.',

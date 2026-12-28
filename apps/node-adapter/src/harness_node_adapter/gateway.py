@@ -81,7 +81,7 @@ def chat_payload(data, settings):
         content = message["content"]
         if content is None and (role != "assistant" or not message.get("tool_calls")):
             raise Refusal()
-        if content is not None and (not isinstance(content, str) or len(content) > 16384):
+        if content is not None and (not isinstance(content, str) or len(content.encode("utf-8")) > 49152):
             raise Refusal()
         if "tool_calls" in message:
             if role != "assistant" or not settings.tools or not isinstance(message["tool_calls"], list) or not 1 <= len(message["tool_calls"]) <= 4:
@@ -223,7 +223,7 @@ class ModelGateway:
                     async for line in response.content:
                         binding.remaining()
                         size += len(line)
-                        if size > 512 * 1024:
+                        if size > 2 * 1024 * 1024:
                             raise Refusal(502, "body_limit")
                         if line.rstrip(b"\r\n") == b": keepalive":
                             await out.write(b": keepalive\n\n")

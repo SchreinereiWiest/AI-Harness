@@ -8,7 +8,7 @@ import type { Database } from '../../db/client.js'
 import { ApiError } from '../../http/errors.js'
 import { inferenceConfiguration } from '../compute/registry.js'
 import { createJobStore, json, terminal } from '../inference/store.js'
-import { parseScheduledInference, readInferenceConfig } from '../inference/validation.js'
+import { maxOutput, parseScheduledInference, readInferenceConfig } from '../inference/validation.js'
 import { delegation, equalSecret, type AgentConfig } from './config.js'
 import { active, absent, audit, fingerprint, locked, runDetails, type Run } from './store.js'
 import { isTool, tools, toolResult, toolSchema } from './tool-catalog.js'
@@ -17,7 +17,7 @@ const identifier = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
 const call = z.object({ id: identifier, type: z.literal('function'), function: z.object({
   name: identifier, arguments: z.string().max(2048),
 }) })
-const message = z.strictObject({ role: z.enum(['system', 'user', 'assistant', 'tool']), content: z.string().max(16384).nullable(),
+const message = z.strictObject({ role: z.enum(['system', 'user', 'assistant', 'tool']), content: z.string().max(49152).nullable(),
   tool_call_id: identifier.optional(), tool_calls: z.array(call).min(1).max(4).optional() })
 const openAI = z.strictObject({
   model: z.string().max(256), messages: z.array(message).min(1).max(48),
@@ -143,7 +143,9 @@ export function createAgentGateway(db: Database, config: AgentConfig | null, req
         if (!node?.enabled || !node.inferenceEnabled || node.inferenceDrain || !policy?.agent || policy.maxContext < config.context ||
             (enabledTools.length && !policy.agentTools) || (config.thinking && !policy.thinking)) throw forbidden()
         const context = config.context
-        const outputTokens = Math.min(config.output, data.max_tokens ?? data.max_completion_tokens ?? config.output)
+        const outputTokens = Math.min(maxOutput(policy), config.output, config.totalOutput - modelSteps.length * config.output,
+          data.max_tokens ?? data.max_completion_tokens ?? config.output)
+        if (outputTokens < 1) throw busy()
         const input = parseScheduledInference({ kind: 'CHAT', routing: 'MANUAL', agent: true, model: config.model,
           messages, contextTokens: context, outputTokens, thinking: config.thinking, tools: enabledTools }) as AgentModelRequest
         if (Buffer.byteLength(JSON.stringify(messages)) + outputTokens +
@@ -189,7 +191,7 @@ export function createAgentGateway(db: Database, config: AgentConfig | null, req
         await authorized(runId.data, callbackToken, db)
         if (row.status === 'SUCCEEDED') {
           const calls = toolCalls(row)
-          const finish = calls.length ? 'tool_calls' : 'stop'
+          const finish = calls.length ? 'tool_calls' : (row.usage as { finishReason?: string } | null)?.finishReason === 'length' ? 'length' : 'stop'
           if (data.stream) {
             if (row.text && row.text.length > length) frame([{ index: 0, delta: { content: row.text.slice(length) }, finish_reason: null }])
             if (calls.length) frame([{ index: 0, delta: { tool_calls: calls.map((value, index) => ({ index, ...value })) },

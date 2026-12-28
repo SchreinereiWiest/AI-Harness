@@ -16,6 +16,10 @@ import { createAgentGateway } from '../modules/agents/gateway.js'
 import { createAgentsRouter } from '../modules/agents/router.js'
 import { createConversationsRouter } from '../modules/conversations/router.js'
 import { createTasksRouter } from '../modules/tasks/router.js'
+import { createNoticesRouter } from '../modules/assistant/notices.js'
+import { createVoiceRouter } from '../modules/assistant/voice.js'
+import { createArtifactsRouter } from '../modules/assistant/artifacts.js'
+import { createProfilesRouter } from '../modules/assistant/profiles.js'
 import { readInferenceConfig } from '../modules/inference/validation.js'
 
 export function createApiRouter(config: Config, db: Database, isShuttingDown: () => boolean, compute: ComputeModule) {
@@ -52,6 +56,10 @@ export function createApiRouter(config: Config, db: Database, isShuttingDown: ()
   router.use('/inference', createInferenceRouter(db, compute, auth, isShuttingDown, config.APP_ORIGIN))
   router.use('/models', createModelsRouter(compute.registry, compute.monitor, auth))
   router.use('/conversations', createConversationsRouter(db, auth, compute, agents, readInferenceConfig(), isShuttingDown, config.APP_ORIGIN))
+  router.use('/notifications', createNoticesRouter(db, auth))
+  router.use('/voice', createVoiceRouter(db, auth, compute.policy))
+  router.use('/results', createArtifactsRouter(db, auth))
+  router.use('/profiles', createProfilesRouter(db, auth, compute))
   router.use('/tasks', createTasksRouter(db, auth, isShuttingDown, config.APP_ORIGIN))
   router.use('/agents', createAgentsRouter(db, auth, agents, runtime, readInferenceConfig().INFERENCE_RETENTION_HOURS,
     config.APP_ORIGIN, isShuttingDown))

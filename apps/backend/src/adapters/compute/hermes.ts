@@ -26,6 +26,8 @@ const capabilitiesSchema = z.object({
     contract: z.literal('run-bound-v1'), pin: z.string().max(128), model_gateway_only: z.literal(true),
     effective_tools: z.array(z.string().regex(/^[a-z_]{1,48}$/)).max(8), autonomous_jobs: z.literal(false),
     run_timeout_seconds: z.number().int().min(30).max(900).optional(),
+    max_output_tokens: z.number().int().min(64).max(8192).optional(),
+    profile_instructions: z.literal(true).optional(),
   }).optional(),
 })
 
@@ -108,8 +110,8 @@ export function createHermes(client: Pick<TargetClient, 'hermes'>, url: string) 
       })).max(128) }), json(t.value))
       return { models: models.data.map((model) => model.id), capabilities, toolsets: toolsets.data }
     },
-    async submit(input: string, key: string, delegation: string, signal: AbortSignal) {
-      const response = await client.hermes(url, 'submit', signal, decodeBody, { submit: { input, key, delegation } })
+    async submit(input: string, key: string, delegation: string, signal: AbortSignal, instructions?: string) {
+      const response = await client.hermes(url, 'submit', signal, decodeBody, { submit: { input, key, delegation, ...(instructions ? { instructions } : {}) } })
       if (response.status !== 202) return { status: response.status, runId: null, replayed: false }
       const result = checked(z.object({ run_id: id }), json(response.value))
       return { status: response.status, runId: result.run_id, replayed: response.replayed }

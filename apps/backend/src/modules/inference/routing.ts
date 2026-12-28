@@ -1,4 +1,5 @@
 import type { ComputeNodeStatus, ScheduledInference, ModelDeployment, NodeModels } from '@ai-harness/shared'
+import { maxOutput } from './validation.js'
 import type { ComputeModule } from '../compute/index.js'
 import { inferenceConfiguration, type RegisteredNode } from '../compute/registry.js'
 
@@ -69,6 +70,7 @@ type Candidate = {
   loaded: boolean
   exclusive: boolean
   keepAliveSeconds?: number
+  timeoutMs?: number
   released: boolean
 }
 
@@ -90,7 +92,7 @@ export function routeJob(input: ScheduledInference, nodes: Snapshot[], reservati
       value.name === input.model.name && (!input.model.digest || value.digest === input.model.digest))
     const policy = model && policyFor(snapshot, model)
     if (!model || !policy || !policy.kinds.includes(input.kind) || input.contextTokens > policy.maxContext ||
-        (input.kind === 'CHAT' && input.thinking && !policy.thinking) ||
+        (input.kind === 'CHAT' && ((input.thinking && !policy.thinking) || input.outputTokens > maxOutput(policy))) ||
         ('agent' in input && (!policy.agent || !policy.memoryMiB || policy.digest !== input.model.digest ||
           (input.tools.length > 0 && !policy.agentTools)))) {
       reasons.add('MODEL_NOT_ELIGIBLE')
@@ -179,7 +181,7 @@ export function routeJob(input: ScheduledInference, nodes: Snapshot[], reservati
       continue
     }
     candidates.push({ node, model, reserve: exclusive ? free : estimate!, free, active: active.length, loaded, exclusive, released,
-      keepAliveSeconds: managed ? residency.keepAliveSeconds : undefined })
+      keepAliveSeconds: managed ? residency.keepAliveSeconds : undefined, timeoutMs: policy.timeoutMs })
   }
   candidates.sort((a, b) => Number(b.loaded) - Number(a.loaded) || b.free - a.free ||
     a.active - b.active || a.node.id.localeCompare(b.node.id))

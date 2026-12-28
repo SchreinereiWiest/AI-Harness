@@ -4,7 +4,8 @@ import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
 import { test } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
-import type { ChatCapability, ChatTurn, ConversationSnapshot, Page, TaskCounts, TaskDetail, TaskSummary } from '@ai-harness/shared'
+import type { Artifact, AssistantOptions, AssistantProfile, Notice, ChatCapability, ChatTurn, ConversationSnapshot, Page, TaskCounts, TaskDetail, TaskSummary } from '@ai-harness/shared'
+import { instructionsForRun } from '../src/modules/assistant/profiles.js'
 import { createApp } from '../src/app.js'
 import { createDatabase } from '../src/db/client.js'
 import { readAgentsConfig } from '../src/modules/agents/config.js'
@@ -24,6 +25,7 @@ test('workspace APIs persist independent chats and expose only scoped task trees
     email: `${randomUUID()}@example.test`, passwordHash, role: role as 'USER' | 'ADMIN',
   } })))
   const [owner] = accounts
+  const profileId = 'test-' + randomUUID()
   const url = 'https://workspace-compute.example.test/inference'
   const agentUrl = 'https://workspace-agent.example.test'
   const policy = readComputeConfig({ COMPUTE_TARGETS: JSON.stringify([
@@ -34,10 +36,10 @@ test('workspace APIs persist independent chats and expose only scoped task trees
   const model = { name: 'workspace-fixture', digest: 'workspace-digest', family: null, quantization: null, capabilities: null }
   const node = await db.computeNode.create({ data: { name: 'Synthetic workspace node', inferenceEnabled: true, inferenceUrl: url,
     ollamaUrl: 'http://192.0.2.39:11434', telemetryUrl: null,
-    inferenceModels: [{ name: model.name, digest: model.digest, kinds: ['CHAT'], maxContext: 4096, memoryMiB: 512 }],
+    inferenceModels: [{ name: model.name, digest: model.digest, kinds: ['CHAT'], maxContext: 16384, maxOutput: 8192, memoryMiB: 512, agent: true }],
   } })
   process.env.AGENT_RUNTIME = JSON.stringify({ url: agentUrl, pin: 'workspace-fixture', alias: 'fixture-local',
-    model: { name: model.name, digest: model.digest, nodeId: node.id }, context: 4096, output: 256 })
+    model: { name: model.name, digest: model.digest, nodeId: node.id }, context: 4096, output: 256, profilePrompts: true })
   process.env.AGENT_GATEWAY_TOKEN = 'a'.repeat(64)
   process.env.AGENT_DELEGATION_KEY = 'b'.repeat(64)
   const agent = readAgentsConfig(createCompute(db, policy).policy)!
@@ -57,6 +59,7 @@ test('workspace APIs persist independent chats and expose only scoped task trees
     await monitor.stop()
     server.closeAllConnections()
     await new Promise<void>((resolve) => server.close(() => resolve()))
+    await db.assistantProfile.deleteMany({ where: { id: profileId } })
     await db.user.deleteMany({ where: { id: { in: accounts.map((value) => value.id) } } })
     await db.computeNode.delete({ where: { id: node.id } })
     await db.$disconnect()
@@ -154,6 +157,110 @@ test('workspace APIs persist independent chats and expose only scoped task trees
   assert.equal(global.find((item) => item.type === 'run')?.run.text, null)
   assert.ok(global.every((item) => item.conversationId === null))
 
+  const draftId = randomUUID()
+  const draftInput = { id: draftId, title: 'Küchenprojekt', content: { kind: 'DRAFT', text: 'Synthetische Projektbeschreibung' } }
+  assert.equal((await call('/results/' + one.id, 'GET', otherCookie)).status, 404)
+  assert.equal((await call('/results/' + one.id, 'GET', adminCookie)).status, 404)
+  const original = await response<Artifact>(call('/results/' + one.id, 'GET', ownCookie))
+  assert.equal(original.original, true)
+  assert.equal((await response<Artifact>(call('/results/turns/' + one.id, 'POST', ownCookie, draftInput), 201)).id, draftId)
+  assert.equal((await response<Artifact>(call('/results/turns/' + one.id, 'POST', ownCookie, draftInput), 201)).version, 1)
+  assert.equal((await call('/results/turns/' + one.id, 'POST', ownCookie,
+    { ...draftInput, id: randomUUID(), content: { kind: 'TABLE', columns: ['A', 'B'], rows: [['nur eine Spalte']] } })).status, 400)
+  const revision = { version: 1, content: { kind: 'DRAFT', text: 'Überarbeiteter synthetischer Entwurf' } }
+  assert.equal((await call('/results/' + draftId, 'PUT', otherCookie, revision)).status, 404)
+  assert.equal((await response<Artifact>(call('/results/' + draftId, 'PUT', ownCookie, revision))).version, 2)
+  assert.equal((await call('/results/' + draftId, 'PUT', ownCookie, revision)).status, 409)
+  assert.deepEqual((await response<Artifact>(call('/results/' + draftId + '?version=1', 'GET', ownCookie))).content, draftInput.content)
+  const structured = await response<Artifact>(call('/results/turns/' + one.id, 'POST', ownCookie, {
+    id: randomUUID(), title: 'Maße', content: { kind: 'TABLE', columns: ['Teil', 'Breite'], rows: [['Arbeitsplatte', '126 cm']] },
+  }), 201)
+  assert.equal(structured.content.kind, 'TABLE')
+
+  const approvalStep = await db.agentStep.create({ data: {
+    runId: run.id, key: 'synthetic-draft', kind: 'TOOL', name: 'demo_draft', version: 1,
+    fingerprint: 'fixture', state: 'PENDING', arguments: { reference: 'demo-a' },
+    approval: { create: { state: 'PENDING', fingerprint: 'fixture', expiresAt: new Date(Date.now() + 30000) } },
+  } })
+  const notifications = await response<Notice[]>(call('/notifications', 'GET', ownCookie))
+  assert.ok(notifications.some((notice) => notice.id === 'job:' + one.task.id && notice.kind === 'COMPLETED' && !notice.read))
+  assert.ok(notifications.some((notice) => notice.id === 'approval:' + approvalStep.id && notice.kind === 'APPROVAL'))
+  assert.deepEqual(await response<Notice[]>(call('/notifications', 'GET', otherCookie)), [])
+  assert.deepEqual(await response<Notice[]>(call('/notifications', 'GET', adminCookie)), [])
+  assert.equal((await call('/notifications/read', 'POST', otherCookie, { keys: notifications.map((item) => item.id) })).status, 204)
+  assert.equal(await db.notificationRead.count({ where: { ownerId: accounts[1].id } }), 0)
+  assert.equal((await call('/notifications/read', 'POST', ownCookie, { keys: notifications.map((item) => item.id) })).status, 204)
+  const secondLogin = await call('/auth/login', 'POST', undefined, { email: owner.email, password })
+  const device = secondLogin.headers.get('Set-Cookie')!.split(';')[0]
+  assert.ok((await response<Notice[]>(call('/notifications', 'GET', device))).every((notice) => notice.read))
+
+  const profile = { version: 0, name: 'Küchenplanung', description: 'Synthetisches Testprofil',
+    modes: ['DIRECT', 'ANALYSIS'], models: [], enabled: true, systemPrompt: 'Markiere synthetische Maße als Annahmen.',
+    defaultOutput: 4096, maxOutput: 8192,
+  }
+  assert.equal((await call('/profiles/' + profileId, 'PUT', ownCookie, profile)).status, 403)
+  const savedProfile = await response<AssistantProfile>(call('/profiles/' + profileId, 'PUT', adminCookie, profile))
+  assert.equal(savedProfile.version, 1)
+  const options = await response<AssistantOptions>(call('/conversations/options', 'GET', ownCookie))
+  assert.equal(options.profiles.find((item) => item.id === profileId)?.systemPrompt, undefined)
+  assert.ok(options.models.every(({ model }) => model.digest === null))
+  const analysisChat = randomUUID()
+  const voiceId = randomUUID()
+  await response(call('/conversations', 'POST', ownCookie, { id: analysisChat, mode: 'DIRECT' }), 201)
+  assert.equal((await call('/voice/conversations/' + analysisChat + '/stt/' + voiceId, 'POST', otherCookie, {})).status, 404)
+  assert.equal((await call('/conversations/' + analysisChat + '/turns', 'POST', ownCookie, {
+    text: 'Vergleiche die Küchenvarianten.', mode: 'AUTO', profileId, outputTokens: 4096, voiceId,
+  }, randomUUID())).status, 404)
+  await db.voiceTurn.create({ data: { id: voiceId, conversationId: analysisChat, sttMs: 125 } })
+  const voiceRequest = { text: 'Vergleiche die Küchenvarianten.', mode: 'AUTO', profileId, outputTokens: 4096, voiceId }
+  const voiceKey = randomUUID()
+  const analysis = await response<ChatTurn>(call('/conversations/' + analysisChat + '/turns', 'POST', ownCookie, voiceRequest, voiceKey), 202)
+  const duplicate = await response<ChatTurn>(call('/conversations/' + analysisChat + '/turns', 'POST', device, voiceRequest, voiceKey), 202)
+  assert.equal(analysis.id, duplicate.id)
+  assert.equal(analysis.voiceId, voiceId)
+  assert.equal(analysis.resolution?.mode, 'ANALYSIS')
+  assert.equal(analysis.resolution.output, 4096)
+  assert.equal(analysis.resolution.profileVersion, 1)
+  const applied = await db.inferenceJob.findUniqueOrThrow({ where: { id: analysis.task.id } })
+  assert.equal((applied.request as { messages: { content: string; role: string }[] }).messages[0].role, 'system')
+  assert.equal((applied.request as { messages: { content: string }[] }).messages[0].content, profile.systemPrompt)
+  const newer = await response<AssistantProfile>(call('/profiles/' + profileId, 'PUT', adminCookie, {
+    ...profile, version: 1, systemPrompt: 'Neue synthetische Instruktion.',
+  }))
+  assert.equal(newer.version, 2)
+  assert.equal((await response<ConversationSnapshot>(call('/conversations/' + analysisChat, 'GET', ownCookie))).recent.items[0].resolution?.profileVersion, 1)
+  assert.equal((await call('/profiles/' + profileId + '/revisions', 'GET', ownCookie)).status, 403)
+  const usage = { outputTokens: 4096, finishReason: 'length' }
+  const longText = 'Synthetischer Abschnitt der Küchenplanung. '.repeat(1300)
+  await db.inferenceJob.update({ where: { id: analysis.task.id }, data: { status: 'SUCCEEDED', text: longText,
+    usage, finishedAt: new Date(), payloadUntil: new Date(Date.now() + 3600000), revision: 1 } })
+  assert.equal((await response<ConversationSnapshot>(call('/conversations/' + analysisChat, 'GET', ownCookie))).recent.items[0].answer, longText)
+  const continued = await response<ChatTurn>(call('/conversations/' + analysisChat + '/turns', 'POST', ownCookie, {
+    action: 'continue', turnId: analysis.id, mode: 'ANALYSIS', profileId, outputTokens: 4096,
+  }, randomUUID()), 202)
+  assert.equal(continued.resolution?.profileVersion, 2)
+  assert.equal((await call('/conversations/' + analysisChat + '/turns/' + continued.id + '/cancel', 'POST', ownCookie)).status, 204)
+
+  const referenceChat = randomUUID()
+  await response(call('/conversations', 'POST', ownCookie, { id: referenceChat, mode: 'DIRECT' }), 201)
+  const referenced = await response<ChatTurn>(call('/conversations/' + referenceChat + '/turns', 'POST', ownCookie, {
+    text: 'Nutze den Entwurf.', mode: 'DIRECT', resultId: draftId, resultVersion: 1,
+  }, randomUUID()), 202)
+  assert.equal(referenced.resolution?.resultVersion, 1)
+  assert.equal((await call('/conversations/' + referenceChat + '/turns/' + referenced.id + '/cancel', 'POST', ownCookie)).status, 204)
+  const newAgentChat = randomUUID()
+  await response(call('/conversations', 'POST', ownCookie, { id: newAgentChat, mode: 'DIRECT' }), 201)
+  await response<AssistantProfile>(call('/profiles/' + profileId, 'PUT', adminCookie, {
+    ...profile, version: 2, modes: ['DIRECT', 'AGENT'], systemPrompt: 'Gepinnter synthetischer Profilprompt.',
+  }))
+  const automaticAgent = await response<ChatTurn>(call('/conversations/' + newAgentChat + '/turns', 'POST', ownCookie, {
+    text: 'Plane diese synthetische Aufgabe schritt für schritt.', mode: 'AUTO', profileId,
+  }, randomUUID()), 202)
+  assert.equal(automaticAgent.task.type, 'run')
+  assert.equal(await instructionsForRun(db, automaticAgent.task.id), 'Gepinnter synthetischer Profilprompt.')
+  const storedAgent = await db.agentRun.findUniqueOrThrow({ where: { id: automaticAgent.task.id } })
+  assert.doesNotMatch(storedAgent.payload ?? '', /Gepinnter synthetischer Profilprompt/)
+
   const archived = await response<{ archivedAt: string }>(call(`/conversations/${first}`, 'PATCH', ownCookie, { title: 'Synthetischer Verlauf', archived: true }))
   assert.ok(archived.archivedAt)
   const history = await response<Page<{ id: string }>>(call('/conversations?archived=true&q=Verlauf', 'GET', ownCookie))
@@ -164,6 +271,8 @@ test('workspace APIs persist independent chats and expose only scoped task trees
   assert.equal((await response<ConversationSnapshot>(call(`/conversations/${fork}`, 'GET', ownCookie))).recent.items.length, 0)
   assert.equal((await call(`/conversations/${first}`, 'DELETE', ownCookie)).status, 204)
   assert.equal((await call(`/conversations/${first}`, 'GET', ownCookie)).status, 404)
+  assert.equal((await call('/results/' + draftId, 'GET', ownCookie)).status, 404)
+  assert.equal(await db.resultArtifact.count({ where: { id: draftId } }), 0)
   assert.equal((await db.inferenceJob.findUniqueOrThrow({ where: { id: one.task.id } })).text, null)
   await db.inferenceJob.createMany({ data: Array.from({ length: 28 }, (_, index) => ({
     ownerId: owner.id, idempotencyKey: randomUUID(), fingerprint: 'fixture', kind: 'EMBED' as const,

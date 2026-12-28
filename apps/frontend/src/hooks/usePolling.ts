@@ -41,10 +41,14 @@ export function usePolling<T>(load: (signal: AbortSignal) => Promise<T>, interva
     }
 
     document.addEventListener('visibilitychange', refresh)
+    window.addEventListener('online', refresh)
+    window.addEventListener('offline', stop)
     refresh()
     return () => {
       stop()
       document.removeEventListener('visibilitychange', refresh)
+      window.removeEventListener('online', refresh)
+      window.removeEventListener('offline', stop)
     }
   }, [load, intervalMs, generation])
 

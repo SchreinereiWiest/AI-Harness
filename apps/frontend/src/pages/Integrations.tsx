@@ -105,6 +105,7 @@ function NodeForm({ node, busy, onSave, onCancel }: {
 }
 
 function AdminIntegrations() {
+  const { data: speech } = usePolling(api.voiceStatus, 12000)
   const { data, error, loading, refresh } = usePolling(loadIntegrations, 5000)
   const [editing, setEditing] = useState<NodeConfiguration | 'new' | null>(null)
   const [busy, setBusy] = useState(false)
@@ -138,6 +139,18 @@ function AdminIntegrations() {
         </button>
       </div>
       <AgentRuntime configure />
+      {speech?.admin && <section className="panel node-panel">
+        <h2>Speech Bridge</h2>
+        <dl className="fact-grid">
+          <div><dt>Status</dt><dd>{speech.admin.state}</dd></div>
+          <div><dt>Version</dt><dd>{speech.admin.version ?? '—'}</dd></div>
+          <div><dt>Discovery</dt><dd>{speech.admin.latencyMs !== null ? speech.admin.latencyMs + ' ms' : '—'}</dd></div>
+          <div><dt>Transkription</dt><dd>{speech.stt ? speech.admin.sttSlots + ' Plätze' : 'Nicht verfügbar'}</dd></div>
+          <div><dt>Sprachausgabe</dt><dd>{speech.tts ? speech.voice : 'Nicht verfügbar'}</dd></div>
+          <div><dt>STT p50 / p95</dt><dd>{speech.admin.timings?.sttP50 ?? '—'} / {speech.admin.timings?.sttP95 ?? '—'} ms</dd></div>
+          <div><dt>TTS p50 / p95</dt><dd>{speech.admin.timings?.ttsP50 ?? '—'} / {speech.admin.timings?.ttsP95 ?? '—'} ms</dd></div>
+        </dl>
+      </section>}
       {error && <ErrorState error={error.cause} retry={refresh} />}
       {actionError && <ErrorState error={actionError.cause} />}
       {notice && <p className="feedback" role="status">{notice}</p>}

@@ -1,8 +1,8 @@
-import { ArrowDown, ArrowDownRight, Archive, Bot, ChevronDown, CircleStop, Ellipsis, History, MessageSquare, PanelLeftClose, PanelLeftOpen, PanelRightOpen,
-  Plus, Search, Send, Sparkles, Zap } from 'lucide-react'
+import { ArrowDown, ArrowDownRight, Archive, Bot, CircleStop, Ellipsis, History, MessageSquare, PanelLeftClose, PanelLeftOpen, PanelRightOpen,
+  FileText, Mic, Plus, Search, Send, Sparkles, Volume2 } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom'
-import type { ChatMode, ChatTurn, ConversationSnapshot, ConversationSummary, Page } from '@ai-harness/shared'
+import type { AssistantMode, AssistantOptions, AssistantSelection, ChatMode, ChatTurn, VoiceStatus, WorkspacePreferences, ConversationSnapshot, ConversationSummary, Page } from '@ai-harness/shared'
 import { api, ApiError } from '../api'
 import { useAuth } from '../auth/context'
 import { Drawer } from '../components/Drawer'
@@ -13,8 +13,14 @@ import { useJobStream } from '../hooks/useJobStream'
 import { usePolling } from '../hooks/usePolling'
 import { useMedia } from '../hooks/useMedia'
 import { TaskInspector } from './Tasks'
+import { ApprovalCard } from '../components/ApprovalCard'
+import { TurnResults } from './Results'
+import { useVoice } from '../hooks/useVoice'
 
 const emptyPage: Page<ConversationSummary> = { items: [], nextCursor: null }
+const resolutionLabels = {
+  SELECTED: '', QUICK_QUESTION: 'Kurze Frage', COMPLEX_ANALYSIS: 'Vergleich oder Analyse', MULTI_STEP: 'Mehrere Schritte',
+} as const
 const recentSuggestions = ['Formuliere eine kurze E-Mail', 'Hilf mir, einen Plan zu erstellen', 'Erkläre mir ein Thema']
 const chatPath = (id: string) => `/assistant?chat=${id}`
 type Submission = Parameters<typeof api.sendChat>[1]
@@ -91,9 +97,46 @@ function Welcome({ onPrompt }: { onPrompt: (text: string) => void }) {
   </section>
 }
 
-function Composer({ draft, onDraft, onSend, onCancel, disabled, busy, cancelling, online, mode, state, error }:
+function ModeControls({ selection, options, change }: { selection: AssistantSelection; options?: AssistantOptions;
+  change: (value: AssistantSelection) => void }) {
+  const profile = options?.profiles.find((item) => item.id === selection.profileId)
+  const offered = options?.modes.filter((item) => item.available &&
+    (item.mode === 'AUTO' || !profile || profile.modes.includes(item.mode))) ?? []
+  const models = options?.models.filter((item) => !profile?.models.length || profile.models.some((model) =>
+    model.nodeId === item.model.nodeId && model.name === item.model.name && model.digest === item.model.digest)) ?? []
+  return <div className="assistant-controls">
+    <select aria-label="Chatmodus" value={selection.mode} onChange={(e) => change({ ...selection, mode: e.currentTarget.value as AssistantMode,
+      model: undefined, outputTokens: undefined })}>
+      {offered.map((item) => <option key={item.mode} value={item.mode}>{item.label}</option>)}
+    </select>
+    <select aria-label="Assistant-Profil" value={selection.profileId ?? ''} onChange={(e) => change({
+      ...selection, profileId: e.currentTarget.value, mode: 'AUTO', model: undefined, outputTokens: undefined })}>
+      {options?.profiles.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+    </select>
+    <details className="context-menu assistant-parameters"><summary className="button quiet-action">Parameter</summary>
+      <div className="menu-panel node-form">
+        {selection.mode !== 'AGENT' && <>
+          <label>Modell<select value={selection.model ? JSON.stringify(selection.model) : ''} onChange={(e) => change({
+            ...selection, model: models.find((value) => JSON.stringify(value.model) === e.currentTarget.value)?.model,
+            outputTokens: undefined })}>
+            <option value="">Automatisch</option>
+            {models.map(({ model }) => <option key={JSON.stringify(model)} value={JSON.stringify(model)}>{model.name}</option>)}
+          </select></label>
+          <label>Ausgabelimit (Tokens)<input type="number" min={1} max={Math.min(profile?.maxOutput ?? 16384,
+            models.find((item) => JSON.stringify(item.model) === JSON.stringify(selection.model))?.maxOutput ?? 16384)}
+            value={selection.outputTokens ?? ''} onChange={(e) => change({ ...selection,
+              outputTokens: e.currentTarget.value ? Number(e.currentTarget.value) : undefined })} /></label>
+        </>}
+        <label className="checkbox-field"><input type="checkbox" checked={selection.context === 'message'}
+          onChange={(e) => change({ ...selection, context: e.currentTarget.checked ? 'message' : 'recent' })} /> Nur neue Nachricht verwenden</label>
+      </div>
+    </details>
+  </div>
+}
+
+function Composer({ draft, onDraft, onSend, onCancel, disabled, busy, cancelling, online, mode, state, error, voiceAction }:
   { draft: string; onDraft: (value: string) => void; onSend: () => Promise<void>; onCancel?: () => void; disabled: boolean;
-    busy: boolean; cancelling: boolean; online: boolean; mode: ChatMode; state?: string; error?: unknown }) {
+    busy: boolean; cancelling: boolean; online: boolean; mode: AssistantMode; state?: string; error?: unknown; voiceAction?: ReactNode }) {
   const max = mode === 'AGENT' ? 2048 : 8192
   const bytes = new TextEncoder().encode(draft).length
   const tooLarge = bytes > (mode === 'AGENT' ? 4096 : 16000)
@@ -111,7 +154,7 @@ function Composer({ draft, onDraft, onSend, onCancel, disabled, busy, cancelling
           }
         }} />
       <div className="composer-actions"><span role="status">{busy ? 'Wird gesendet …' : state ?? 'Umschalt + Enter für Zeilenumbruch'}</span>
-        {onCancel && <button className="button icon-button" type="button" disabled={cancelling || !online} onClick={onCancel}
+        {voiceAction}{onCancel && <button className="button icon-button" type="button" disabled={cancelling || !online} onClick={onCancel}
           aria-label="Antwort abbrechen" title="Antwort abbrechen"><CircleStop size={22} aria-hidden /></button>}
         <button className="button primary composer-send" type="submit" disabled={!send} aria-label="Nachricht senden" title="Nachricht senden">
           <Send size={19} aria-hidden />
@@ -121,8 +164,8 @@ function Composer({ draft, onDraft, onSend, onCancel, disabled, busy, cancelling
   </div>
 }
 
-function Turn({ row, last, fork, inspect, act, allow }: { row: ChatTurn; last: boolean; allow: boolean; inspect: () => void;
-  fork: (prompt: string) => void; act: (action: 'retry' | 'regenerate') => void }) {
+function Turn({ row, last, fork, inspect, act, allow, result, speak }: { row: ChatTurn; last: boolean; allow: boolean; inspect: () => void;
+  fork: (prompt: string) => void; act: (action: 'retry' | 'regenerate' | 'continue') => void; result: () => void; speak?: () => void }) {
   return <article className="chat-turn">
     <div className="user-message">
       <p>{row.prompt ?? 'Nachricht nicht mehr gespeichert.'}</p>
@@ -131,11 +174,22 @@ function Turn({ row, last, fork, inspect, act, allow }: { row: ChatTurn; last: b
     <div className="assistant-message"><span className="message-icon" aria-hidden>{row.task.type === 'run' ? <Bot size={19} /> : <Sparkles size={19} />}</span>
       <div className="assistant-message-body">
         <div className="message-title"><strong>{row.task.type === 'run' ? 'Agent' : 'Assistant'}</strong>
-          {row.originId && <span className="muted">Neue Variante</span>}</div>
+          {row.resolution && <span className="muted">{row.resolution.profileName} · {row.resolution.model} · {
+            ({ DIRECT: 'Schnell', ANALYSIS: 'Analyse', CREATIVE: 'Kreativ', AGENT: 'Agent' })[row.resolution.mode]}</span>}
+          {row.originId && <span className="muted">Neue Variante</span>}
+          {row.resolution && resolutionLabels[row.resolution.reason] && <span className="muted">{resolutionLabels[row.resolution.reason]}</span>}</div>
         {row.answer ? <Markdown text={row.answer} /> : <p className="muted">{turnActive(row) ? statusLabel(row.status, row.task.type) :
           row.reason ? taskReason(row.reason) : 'Antwort nicht verfügbar.'}</p>}
         {row.finishReason === 'length' && <p className="message-note" role="status">Die Antwort hat das Ausgabelimit erreicht.</p>}
+        {row.answer && ['FAILED', 'INTERRUPTED', 'CANCELLED'].includes(row.status) &&
+          <p className="message-note">Teilantwort · {row.reason ? taskReason(row.reason) : statusLabel(row.status, row.task.type)}</p>}
         <div className="message-actions">
+          {row.status === 'SUCCEEDED' && row.answer && <>
+            <button type="button" className="button quiet-action" onClick={result}><FileText size={16} aria-hidden /> Ergebnisse</button>
+            {speak && <button type="button" className="button quiet-action" onClick={speak}><Volume2 size={16} aria-hidden /> Vorlesen</button>}
+            {last && allow && row.finishReason === 'length' && <button type="button" className="button quiet-action"
+              onClick={() => act('continue')}>Fortsetzen</button>}
+          </>}
           {row.answer && <CopyText text={row.answer} title="Antwort kopieren" />}
           <Link className={`task-link task-${stageOf(row.status)}`} to={`/aufgaben?${row.task.type}=${row.task.id}`}>
             <span className="task-dot" />{statusLabel(row.status, row.task.type)}<ArrowDownRight size={15} aria-hidden />
@@ -159,10 +213,11 @@ function mergeTurns(previous: ChatTurn[], next: ChatTurn[]) {
   return [...turns.values()].sort((a, b) => a.sequence - b.sequence)
 }
 
-function ChatView({ id, draft, setDraft, requestTurn, fork, update, deleted, header, busy, enabled, online, delivered, startupError }: {
+function ChatView({ id, draft, setDraft, requestTurn, fork, update, deleted, header, busy, enabled, online, delivered, startupError, selection, voiceMode, toggleVoice, capability, preferences }: {
   id: string; draft: string; setDraft: (value: string) => void; requestTurn: (id: string, input: Submission) => Promise<ChatTurn>;
   fork: (mode: ChatMode, id: string, prompt: string) => void; update: () => void; deleted: () => void;
-  header: ReactNode; busy: boolean; enabled: ChatMode[]; online: boolean; delivered?: ChatTurn; startupError?: unknown;
+  header: ReactNode; busy: boolean; enabled: AssistantMode[]; online: boolean; delivered?: ChatTurn; startupError?: unknown;
+  selection: AssistantSelection; voiceMode: boolean; toggleVoice: () => void; capability?: VoiceStatus; preferences?: WorkspacePreferences;
 }) {
   const [snapshot, setSnapshot] = useState<ConversationSnapshot>()
   const [receivedTurns, setTurns] = useState<ChatTurn[]>([])
@@ -172,6 +227,20 @@ function ChatView({ id, draft, setDraft, requestTurn, fork, update, deleted, hea
   const [error, setError] = useState<unknown>()
   const [loadError, setLoadError] = useState<unknown>()
   const [inspection, setInspection] = useState<string>()
+  const [resultTurn, setResultTurn] = useState<ChatTurn>()
+  const voice = useVoice(id, capability)
+  const [voiceId, setVoiceId] = useState<string>()
+  const [transcript, setTranscript] = useState('')
+  const heard = useRef<string>(null)
+  const focusVoice = useRef(voiceMode)
+  useEffect(() => { focusVoice.current = voiceMode }, [voiceMode])
+  const stopVoice = useRef(voice.stop)
+  useEffect(() => { stopVoice.current = voice.stop }, [voice.stop])
+  useEffect(() => {
+    if (!voiceMode) stopVoice.current()
+  }, [voiceMode])
+  const speechAvailable = capability?.stt || capability?.tts
+
   const compact = useMedia('(max-width: 1150px)')
   const readInspection = useCallback((signal: AbortSignal) => inspection ? api.taskDetails('own', [inspection], signal) : Promise.resolve([]), [inspection])
   const inspector = usePolling(readInspection, 4000)
@@ -188,6 +257,18 @@ function ChatView({ id, draft, setDraft, requestTurn, fork, update, deleted, hea
   const chat = snapshot?.conversation
   const latest = turns.at(-1)
   const active = latest && turnActive(latest)
+  const playback = useRef(voice.play)
+  useEffect(() => { playback.current = voice.play }, [voice.play])
+  useEffect(() => {
+    if (latest?.id && latest.id === heard.current && !turnActive(latest)) {
+      heard.current = null
+      if (latest.status === 'SUCCEEDED' && voiceMode && preferences?.autoPlayback) void playback.current(latest.id, preferences.voice)
+    }
+  }, [latest, preferences?.autoPlayback, preferences?.voice, voiceMode])
+  const approvalRun = latest?.task.type === 'run' && latest.status === 'WAITING_FOR_APPROVAL' ? latest.task.id : null
+  const readApproval = useCallback((signal: AbortSignal) => approvalRun ? api.agentRun(approvalRun, signal) : Promise.resolve(null), [approvalRun])
+  const approval = usePolling(readApproval, 5500)
+
   const atTail = useRef(true)
 
   const accept = useCallback((items: ChatTurn[]) => {
@@ -195,10 +276,10 @@ function ChatView({ id, draft, setDraft, requestTurn, fork, update, deleted, hea
     if (!atTail.current) setPendingNew(true)
   }, [])
   useEffect(() => {
-    if (!inspection) return
+    if (!inspection && !approvalRun) return
     const timer = setInterval(() => setNow(Date.now()), 15000)
     return () => clearInterval(timer)
-  }, [inspection])
+  }, [inspection, approvalRun])
   useEffect(() => {
     const request = new AbortController()
     controller.current = request
@@ -252,7 +333,15 @@ function ChatView({ id, draft, setDraft, requestTurn, fork, update, deleted, hea
 
   async function send(input: Submission) {
     setError(undefined)
-    try { accept([await requestTurn(id, input)]); if ('text' in input) setDraft(''); update() } catch (cause) { setError(cause) }
+    try {
+      const row = await requestTurn(id, input)
+      if ('text' in input) {
+        setDraft('')
+        if (input.voiceId) { setTranscript(''); setVoiceId(undefined); heard.current = row.id }
+      }
+      accept([row])
+      update()
+    } catch (cause) { setError(cause) }
   }
 
   async function change(changes: { title?: string; archived?: boolean }) {
@@ -271,14 +360,26 @@ function ChatView({ id, draft, setDraft, requestTurn, fork, update, deleted, hea
 
   if (!chat) return <section className="chat-main"><div className="chat-header">{header}</div>
     <div className="chat-loading">{loadError === undefined ? <LoadingState /> : <ErrorState error={loadError} retry={() => setReload(reload + 1)} />}</div></section>
-  const allow = !active && !chat.archivedAt && enabled.includes(chat.mode) && online && !busy
+  const allow = !active && !chat.archivedAt && enabled.includes(selection.mode ?? chat.mode) && online && !busy
   const closeInspection = () => setInspection(undefined)
   const taskPanel = inspectionRow ? <TaskInspector key={inspection} detail={inspectionRow} open={setInspection} close={closeInspection}
     scope="own" refresh={inspector.refresh} now={now} /> : inspector.error ? <ErrorState error={inspector.error.cause} retry={inspector.refresh} /> : <LoadingState />
-  return <div className={`conversation-layout ${inspection && !compact ? 'conversation-with-inspector' : ''}`}>
+  const received = (value: string, voiceId: string) => {
+    setVoiceId(voiceId)
+    if (focusVoice.current) setTranscript(value)
+    else setDraft(draft.trim() ? draft + '\n' + value : value)
+  }
+  const dictation = capability?.stt && !!navigator.mediaDevices && online && !chat.archivedAt ? <button className="button icon-button" type="button"
+    aria-label={voice.stage === 'recording' ? 'Diktat beenden' : 'Diktieren'} onClick={() => {
+      if (voice.stage === 'recording') void voice.finish(received)
+      else if (voice.stage === 'permission' || voice.stage === 'transcribing') voice.stop()
+      else void voice.record(received)
+    }}><Mic size={20} aria-hidden /></button> : undefined
+  return <div className={`conversation-layout ${(inspection || resultTurn) && !compact ? 'conversation-with-inspector' : ''}`}>
   <section className="chat-main" aria-label="Chat">
     <div className="chat-header">{header}<div className="chat-heading"><h1>{chat.title}</h1>
-      <span>{chat.mode === 'AGENT' ? 'Agent' : 'Schnell'}{chat.archivedAt && ' · Archiviert'}</span></div>
+      <span>{latest?.resolution?.profileName}{chat.archivedAt && ' · Archiviert'}</span></div>
+      {(speechAvailable || voiceMode) && <button className="button secondary" onClick={toggleVoice}>{voiceMode ? 'Textansicht' : 'Sprachdialog'}</button>}
       <details className="context-menu"><summary className="button icon-button" aria-label="Chat-Aktionen"><Ellipsis size={23} aria-hidden /></summary>
         <div className="menu-panel">
           <button type="button" onClick={() => { const name = window.prompt('Chat umbenennen', chat.title)?.trim(); if (name) void change({ title: name.slice(0, 100) }) }}>Umbenennen</button>
@@ -287,7 +388,42 @@ function ChatView({ id, draft, setDraft, requestTurn, fork, update, deleted, hea
         </div>
       </details>
     </div>
-    <div className="chat-scroll" ref={viewport} tabIndex={0} aria-label="Nachrichtenverlauf" onScroll={() => {
+    <audio ref={voice.audio} preload="none" />
+    {voice.error !== undefined && <ErrorState error={voice.error} />}
+    {voice.message && <p className="composer-hint" role="status">{voice.message}</p>}
+    <div className="chat-scroll voice-dashboard" hidden={!voiceMode}>
+      <section className="voice-panel" aria-label="Sprachdialog">
+        <h2>Sprachdialog</h2>
+        <p role="status">{voice.stage === 'idle' ? active && latest ? statusLabel(latest.status, latest.task.type) :
+          speechAvailable ? 'Bereit' : 'Sprache nicht verfügbar' : ({
+          permission: 'Mikrofonfreigabe', recording: 'Aufnahme läuft', transcribing: 'Transkription läuft',
+          loading: 'Audio wird erzeugt', speaking: 'Wiedergabe läuft', stopped: 'Unterbrochen',
+        })[voice.stage]}</p>
+        <meter aria-label="Mikrofonpegel" min={0} max={1} value={voice.level} />
+        {capability?.stt && !!navigator.mediaDevices && <button type="button" className="button primary voice-record" disabled={!online || voice.stage === 'permission'}
+          onClick={() => voice.stage === 'recording' ? void voice.finish(received) : void voice.record(received)}>
+          <Mic size={26} aria-hidden />{voice.stage === 'recording' ? 'Aufnahme beenden' : 'Aufnahme starten'}</button>}
+        <label>Transkript<textarea value={transcript} rows={4} maxLength={8192} onChange={(e) => setTranscript(e.currentTarget.value)} /></label>
+        <div className="action-row">
+          <button type="button" className="button primary" disabled={!allow || !transcript.trim()} onClick={() => {
+            voice.stop(); void send({ text: transcript.trim(), voiceId })
+          }}>Transkript senden</button>
+          <button type="button" className="button secondary" onClick={() => { voice.stop(); setTranscript(''); setVoiceId(undefined) }}>Verwerfen</button>
+        </div>
+        {latest && <><Link className="text-link" to={`/aufgaben?${latest.task.type}=${latest.task.id}`}>Auftrag öffnen</Link>
+          {active && <button type="button" className="button secondary" disabled={cancelling}
+            onClick={() => { voice.stop(); setCancelling(true); void api.cancelTurn(id, latest.id).then(() => setReload((value) => value + 1), setError).finally(() => setCancelling(false)) }}>
+            Auftrag abbrechen</button>}
+          {latest.answer && <p className="voice-answer">Die Antwort ist im Chat verfügbar.</p>}
+          {latest.status === 'SUCCEEDED' && latest.answer && capability?.tts && <button type="button" className="button secondary"
+            onClick={() => void voice.play(latest.id, preferences?.voice)}><Volume2 size={18} aria-hidden /> Vorlesen</button>}</>}
+        <label>Lautstärke<input type="range" min={0} max={1} step={0.05} value={voice.volume}
+          onChange={(e) => voice.setVolume(Number(e.currentTarget.value))} /></label>
+      </section>
+    </div>
+    {(voice.stage === 'speaking' || voice.stage === 'loading' || voice.stage === 'transcribing' || voice.stage === 'permission') &&
+      <button type="button" className="button secondary voice-stop" onClick={voice.stop}>Audio stoppen</button>}
+    <div className="chat-scroll" hidden={voiceMode} ref={viewport} tabIndex={0} aria-label="Nachrichtenverlauf" onScroll={() => {
       const area = viewport.current
       if (!area) return
       atTail.current = area.scrollHeight - area.scrollTop - area.clientHeight < 120
@@ -300,22 +436,35 @@ function ChatView({ id, draft, setDraft, requestTurn, fork, update, deleted, hea
         {!turns.length && !busy && <Welcome onPrompt={setDraft} />}
         {busy && draft.trim() && <div className="user-message" role="status"><p>{draft.trim()}</p><small>Wird gesendet …</small></div>}
         {turns.map((row) => <Turn key={row.id} row={row} last={row.id === latest?.id} allow={allow}
-          fork={(prompt) => fork(chat.mode, id, prompt)} inspect={() => setInspection(`${row.task.type}:${row.task.id}`)} act={(action) => void send({ action, turnId: row.id })} />)}
+          fork={(prompt) => fork(chat.mode, id, prompt)} inspect={() => { setResultTurn(undefined); setInspection(`${row.task.type}:${row.task.id}`) }}
+          result={() => { setInspection(undefined); setResultTurn(row) }} speak={capability?.tts ? () => void voice.play(row.id, preferences?.voice) : undefined}
+          act={(action) => void send({ action, turnId: row.id })} />)}
+        {approval.data?.steps.map((step) => <ApprovalCard key={step.id} run={approval.data!.id} step={step} now={now} changed={() => {
+          approval.refresh(); setReload((value) => value + 1)
+        }} />)}
       </div>
     </div>
-    {!stick && <button className="button secondary jump-latest" type="button" onClick={() => { if (viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight }}>
+    {!voiceMode && !stick && <button className="button secondary jump-latest" type="button" onClick={() => { if (viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight }}>
       <ArrowDown size={16} aria-hidden />{pendingNew ? 'Neue Nachrichten' : 'Zur neuesten Nachricht'}</button>}
-    <Composer draft={draft} onDraft={setDraft} mode={chat.mode} onSend={() => send({ text: draft.trim() })}
+    {!voiceMode && <Composer draft={draft} onDraft={setDraft} mode={selection.mode ?? chat.mode} voiceAction={dictation}
+      onSend={() => send({ text: draft.trim(), voiceId })}
       online={online} busy={busy} disabled={!allow} cancelling={cancelling || latest?.status === 'CANCEL_REQUESTED'}
       state={chat.archivedAt ? 'Chat zum Fortsetzen wiederherstellen' : active && latest ? statusLabel(latest.status, latest.task.type) :
-        !enabled.includes(chat.mode) ? 'Der Modus ist derzeit nicht verfügbar' : undefined}
+        !enabled.includes(selection.mode ?? chat.mode) ? 'Der Modus ist derzeit nicht verfügbar' : undefined}
       error={error ?? startupError} onCancel={active && latest ? () => {
         setError(undefined); setCancelling(true)
         void api.cancelTurn(id, latest.id).then(() => setReload((value) => value + 1), setError).finally(() => setCancelling(false))
-      } : undefined} />
+      } : undefined} />}
+    {voiceMode && error !== undefined && <ErrorState error={error} />}
   </section>
   {inspection && !compact && <aside className="conversation-inspector" aria-label="Auftragsdetails">{taskPanel}</aside>}
   {compact && <Drawer title="Auftragsdetails" open={Boolean(inspection)} onClose={closeInspection}>{taskPanel}</Drawer>}
+  {resultTurn?.answer && (!compact ? <aside className="conversation-inspector" aria-label="Ergebnisse">
+    <button className="button quiet-action" onClick={() => setResultTurn(undefined)}>Ergebnisse schließen</button>
+    <TurnResults key={resultTurn.id} turn={resultTurn.id} answer={resultTurn.answer} />
+  </aside> : <Drawer title="Ergebnisse" open onClose={() => setResultTurn(undefined)}>
+    <TurnResults key={resultTurn.id} turn={resultTurn.id} answer={resultTurn.answer} />
+  </Drawer>)}
   </div>
 }
 
@@ -343,9 +492,18 @@ export function Assistant() {
   const id = query.get('chat')
   const legacy = query.get('job')
   const online = useOnline()
-  const { data: capabilities, error: capabilitiesError, refresh } = usePolling(api.chatCapabilities, 10000)
-  const enabled = capabilities?.filter((item) => item.available).map((item) => item.mode) ?? []
-  const [mode, setMode] = useState<ChatMode>(query.get('mode') === 'agent' ? 'AGENT' : 'DIRECT')
+  const { data: options, error: capabilitiesError, refresh } = usePolling(api.assistantOptions, 10000)
+  const { data: preferences } = usePolling(api.preferences, 15000)
+  const { data: capability } = usePolling(api.voiceStatus, 10000)
+  const voiceMode = query.get('voice') === '1'
+  const [picked, setPicked] = useState<AssistantSelection>()
+  const profileId = picked?.profileId ?? preferences?.profileId
+  const profile = options?.profiles.find((item) => item.id === profileId) ??
+    options?.profiles.find((item) => item.id === 'allgemein') ?? options?.profiles[0]
+  const selection = { mode: query.get('mode') === 'agent' ? 'AGENT' as const : 'AUTO' as const,
+    outputTokens: preferences?.outputTokens, ...picked, profileId: profile?.id }
+  const enabled = options?.modes.filter((item) => item.available && (item.mode === 'AUTO' || profile?.modes.includes(item.mode))).map((item) => item.mode) ?? []
+  const mode: ChatMode = selection.mode === 'AGENT' ? 'AGENT' : 'DIRECT'
   const [drawer, setDrawer] = useState(false)
   const [showHistory, setShowHistory] = useState(true)
   const [drafts, setDrafts] = useState<Record<string, string>>({})
@@ -360,7 +518,35 @@ export function Assistant() {
   const initialId = useRef<{ id: string; mode: ChatMode } | null>(null)
   const selectedRef = useRef(id)
   useEffect(() => { selectedRef.current = id }, [id])
+  const reference = query.get('result')
+  const referenceVersion = Number(query.get('version')) || undefined
+  const [referenceDraft, setReferenceDraft] = useState<{ id: string; title: string; version: number }>()
+  const referenceByChat = useRef(new Map<string, { resultId: string; resultVersion: number }>())
+  useEffect(() => {
+    if (!reference || id) return
+    const controller = new AbortController()
+    void api.result(reference, controller.signal, referenceVersion).then((value) => setReferenceDraft({ id: reference, title: value.title, version: value.version }),
+      (cause: unknown) => { if (!controller.signal.aborted) setInitialError(cause) })
+    return () => controller.abort()
+  }, [id, reference, referenceVersion])
   const draft = drafts[id ?? 'new'] ?? ''
+  useEffect(() => {
+    if (!draft.trim()) return
+    const before = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
+    const navigate = (event: MouseEvent) => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || !(event.target instanceof Element)) return
+      const link = event.target.closest<HTMLAnchorElement>('a[href]')
+      if (!link || link.target || link.origin !== window.location.origin) return
+      if (link.pathname === location.pathname && link.search === location.search) return
+      if (!window.confirm('Du hast einen ungesendeten Entwurf. Diese Ansicht verlassen?')) {
+        event.preventDefault()
+        event.stopPropagation()
+      }
+    }
+    window.addEventListener('beforeunload', before)
+    document.addEventListener('click', navigate, true)
+    return () => { window.removeEventListener('beforeunload', before); document.removeEventListener('click', navigate, true) }
+  }, [draft, location.pathname, location.search])
   const draftFor = (key: string, value: string) => setDrafts((old) => ({ ...old, [key]: value }))
   const update = () => setHistoryUpdate((old) => old + 1)
   const navigate = (next: string) => setQuery({ chat: next })
@@ -370,13 +556,15 @@ export function Assistant() {
     if (submitting.current.has(chat)) throw new ApiError(409, 'CHAT_BUSY', null)
     submitting.current.add(chat)
     setBusy((previous) => [...previous, chat])
-    const encoded = JSON.stringify(input)
+    const resolvedInput: Submission = { ...input, ...selection, ...('text' in input ? referenceByChat.current.get(chat) : {}) }
+    const encoded = JSON.stringify(resolvedInput)
     const existing = pending.current.get(chat)
     const key = existing?.encoded === encoded ? existing.key : crypto.randomUUID()
     pending.current.set(chat, { encoded, key })
     try {
-      const row = await api.sendChat(chat, input, key)
+      const row = await api.sendChat(chat, resolvedInput, key)
       pending.current.delete(chat)
+      referenceByChat.current.delete(chat)
       setDelivered((old) => ({ ...old, [chat]: row }))
       setStartupError((old) => old?.id === chat ? undefined : old)
       return row
@@ -396,6 +584,7 @@ export function Assistant() {
     try {
       const { id: next } = await api.createChat(initialId.current.id, mode)
       created = next
+      if (reference && referenceDraft?.id === reference) referenceByChat.current.set(next, { resultId: reference, resultVersion: referenceDraft.version })
       initialId.current = null
       const text = draft.trim()
       draftFor(next, text)
@@ -423,34 +612,61 @@ export function Assistant() {
     } catch (cause) { setInitialError(cause) }
   }
 
-  if ((query.has('node') || query.has('model')) && session.status === 'authenticated' && session.user.role === 'ADMIN') {
-    return <Navigate to={`/admin/playground${location.search}${location.hash}`} replace />
-  }
   const historyButton = <button type="button" className="button icon-button history-toggle" aria-label={showHistory ? 'Chatverlauf ausblenden' : 'Chatverlauf anzeigen'}
     aria-expanded={showHistory} onClick={() => setShowHistory(!showHistory)}>{showHistory ? <PanelLeftClose size={20} aria-hidden /> : <PanelLeftOpen size={20} aria-hidden />}</button>
   const mobileHistory = <button type="button" className="button icon-button mobile-history" aria-label="Chatverlauf öffnen"
     aria-haspopup="dialog" onClick={() => setDrawer(true)}><History size={21} aria-hidden /></button>
-  const header = <>{historyButton}{mobileHistory}</>
+  useEffect(() => {
+    function shortcuts(event: KeyboardEvent) {
+      if (!event.altKey || !event.shiftKey || event.ctrlKey || event.metaKey || event.isComposing) return
+      if (event.code === 'KeyN') { event.preventDefault(); setQuery({}); setDrawer(false) }
+      if (event.code === 'KeyF') {
+        event.preventDefault()
+        if (mobile) setDrawer(true); else setShowHistory(true)
+        setTimeout(() => document.querySelector<HTMLInputElement>('.history-actions input[aria-label="Chats suchen"]')?.focus(), 50)
+      }
+    }
+    window.addEventListener('keydown', shortcuts)
+    return () => window.removeEventListener('keydown', shortcuts)
+  }, [mobile, setQuery])
+
+  const toggleVoice = () => {
+    const next = new URLSearchParams(query)
+    if (voiceMode) next.delete('voice'); else next.set('voice', '1')
+    setQuery(next)
+  }
+  async function beginVoice() {
+    try {
+      const created = await api.createChat(crypto.randomUUID(), mode)
+      draftFor(created.id, draft)
+      update()
+      setQuery({ chat: created.id, voice: '1' })
+    } catch (cause) { setInitialError(cause) }
+  }
+  if ((query.has('node') || query.has('model')) && session.status === 'authenticated' && session.user.role === 'ADMIN') {
+    return <Navigate to={`/admin/playground${location.search}${location.hash}`} replace />
+  }
+  const header = <>{historyButton}{mobileHistory}<ModeControls selection={selection} options={options} change={setPicked} /></>
   const history = <HistoryPanel current={id} update={historyUpdate} close={() => setDrawer(false)} onNew={newChat} />
   return <div className={`chat-workspace ${showHistory ? 'history-visible' : ''}`}>
     {showHistory && !mobile && <aside className="chat-history" aria-label="Chatverlauf">{history}</aside>}
     {mobile && <Drawer title="Chatverlauf" open={drawer} onClose={() => setDrawer(false)}>{history}</Drawer>}
     {id ? <ChatView key={id} id={id} header={header} draft={draft} setDraft={(value) => draftFor(id, value)} requestTurn={requestTurn}
       fork={(...args) => void fork(...args)} update={update} deleted={() => { update(); newChat(); draftFor(id, '') }}
-      busy={busy.includes(id)} enabled={enabled} online={online} delivered={delivered[id]} startupError={startupError?.id === id ? startupError.error : initialError} /> : legacy ? <LegacyOutput key={legacy} job={legacy} /> :
+      busy={busy.includes(id)} enabled={enabled} online={online} selection={selection} capability={capability} preferences={preferences}
+      voiceMode={voiceMode} toggleVoice={toggleVoice} delivered={delivered[id]} startupError={startupError?.id === id ? startupError.error : initialError} /> : legacy ? <LegacyOutput key={legacy} job={legacy} /> :
       <section className="chat-main" aria-label="Neuer Chat">
         <div className="chat-header">{header}<div className="chat-heading"><h2>Neuer Chat</h2></div>
-          <label className="mode-control">{mode === 'AGENT' ? <Bot size={17} aria-hidden /> : <Zap size={17} aria-hidden />}
-            <select aria-label="Chatmodus" value={mode} onChange={(event) => setMode(event.target.value as ChatMode)}>
-              <option value="DIRECT">Schnell</option>{(mode === 'AGENT' || enabled.includes('AGENT')) && <option value="AGENT">Agent</option>}
-            </select><ChevronDown size={14} aria-hidden />
-          </label>
+          {(capability?.stt || capability?.tts) && <button type="button" className="button secondary" disabled={!online || busy.includes('new')}
+            onClick={() => void beginVoice()}><Mic size={17} aria-hidden /> Sprachdialog</button>}
         </div>
         <div className="chat-scroll chat-empty"><Welcome onPrompt={(value) => draftFor('new', value)} /></div>
+        {reference && referenceDraft?.id === reference && <div className="composer-hint">Ergebniskontext · {referenceDraft.title}
+          <button className="button quiet-action" type="button" onClick={() => setQuery({})}>Entfernen</button></div>}
         {capabilitiesError && <ErrorState error={capabilitiesError.cause} retry={refresh} />}
-        <Composer draft={draft} onDraft={(value) => draftFor('new', value)} mode={mode} onSend={start} online={online}
-          busy={busy.includes('new')} cancelling={false} disabled={!enabled.includes(mode)} error={initialError}
-          state={!capabilities ? 'Verfügbarkeit wird geprüft …' : !enabled.includes(mode) ? 'Der Modus ist derzeit nicht verfügbar' : undefined} />
+        <Composer draft={draft} onDraft={(value) => draftFor('new', value)} mode={selection.mode} onSend={start} online={online}
+          busy={busy.includes('new')} cancelling={false} disabled={!enabled.includes(selection.mode) || Boolean(reference && referenceDraft?.id !== reference)} error={initialError}
+          state={!options ? 'Verfügbarkeit wird geprüft …' : !enabled.includes(selection.mode) ? 'Der Modus ist derzeit nicht verfügbar' : undefined} />
       </section>}
   </div>
 }

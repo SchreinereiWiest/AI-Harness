@@ -13,6 +13,7 @@ export const adminNavigation = [
   { to: '/admin/modelle', label: 'Modelle', icon: Cpu },
   { to: '/admin/agents', label: 'Agents', icon: Bot },
   { to: '/admin/integrationen', label: 'Integrationen', icon: Cable },
+  { to: '/admin/profile', label: 'Assistant-Profile', icon: MessagesSquare },
   { to: '/admin/playground', label: 'Playground', icon: FlaskConical },
   { to: '/admin/einstellungen', label: 'Systemeinstellungen', icon: Settings },
 ]

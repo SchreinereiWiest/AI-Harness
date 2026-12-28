@@ -4,6 +4,7 @@ import { failureState } from '../../adapters/compute/transport.js'
 import type { Hermes, HermesEvent } from '../../adapters/compute/hermes.js'
 import type { Database } from '../../db/client.js'
 import { log } from '../../logging.js'
+import { instructionsForRun } from '../assistant/profiles.js'
 import { createJobStore, json, terminal } from '../inference/store.js'
 import { delegation, type AgentConfig } from './config.js'
 import { active, audit, createAgentStore, locked, runDetails, type Run, type Tx } from './store.js'
@@ -14,6 +15,7 @@ export async function handshake(runtime: Hermes, config: AgentConfig, signal: Ab
   const allowed = new Set<string>(config.tools)
   return models.includes(config.runtimeModel) && bridge?.pin === config.pin &&
     (bridge.run_timeout_seconds === undefined || bridge.run_timeout_seconds * 1000 >= config.timeoutMs) &&
+    config.output <= (bridge.max_output_tokens ?? 2048) && (!config.profilePrompts || bridge.profile_instructions === true) &&
     bridge.effective_tools.length === allowed.size && new Set(bridge.effective_tools).size === allowed.size &&
     bridge.effective_tools.every((name) => allowed.has(name)) &&
     toolsets.filter((set) => set.enabled).every((set) => set.tools.length > 0 && set.tools.every((name) => allowed.has(name)))
@@ -47,7 +49,7 @@ export function createAgentWorker(db: Database, config: AgentConfig | null, runt
       const text = streamGap ? '' : (row.output ?? '') + (frame.delta ?? '')
       return {
         sequence: frame.seq ?? row.sequence, cursor: frame.cursor ?? row.cursor, streamGap,
-        output: Buffer.byteLength(text) <= 32768 ? text : null,
+        output: Buffer.byteLength(text) <= 262144 ? text : null,
         revision: { increment: 1 },
         ...(gap && !row.streamGap ? { events: audit(row, 'EVENT_GAP') } : {}),
       }
@@ -94,9 +96,11 @@ export function createAgentWorker(db: Database, config: AgentConfig | null, runt
         return
       }
       let ready = false
+      let instructions: string | undefined
       try {
+        instructions = await instructionsForRun(db, claim.id)
         ready = Date.now() < claim.deadline.getTime() && claim.session.agent.enabled &&
-          claim.agentVersion === claim.session.agent.version && await handshake(runtime, config, signal)
+          (!instructions || Boolean(config.profilePrompts)) && claim.agentVersion === claim.session.agent.version && await handshake(runtime, config, signal)
       } catch {
         // Discovery ist eine lesende Prüfung. Der Lauf wurde noch nicht gesendet.
       }
@@ -110,7 +114,7 @@ export function createAgentWorker(db: Database, config: AgentConfig | null, runt
       if (!armed || armed.status !== 'RUNNING' || !armed.payload) return
       try {
         const result = await runtime.submit(armed.payload, armed.idempotencyKey,
-          delegation(config, armed.id, armed.session.ownerId, armed.deadline), signal)
+          delegation(config, armed.id, armed.session.ownerId, armed.deadline), signal, instructions)
         if (!result.runId) {
           await finish(claim, result.status === 429 ? 'FAILED' : 'INTERRUPTED',
             result.status === 429 ? 'RUNTIME_BUSY' : 'RUNTIME_IDEMPOTENCY_CONFLICT')
@@ -192,7 +196,7 @@ export function createAgentWorker(db: Database, config: AgentConfig | null, runt
     }
     if (status.status === 'completed') {
       const output = status.output
-      if (typeof output !== 'string' || Buffer.byteLength(output) > 32768) {
+      if (typeof output !== 'string' || Buffer.byteLength(output) > 262144) {
         await finish(claim, 'FAILED', 'RUNTIME_OUTPUT_INVALID')
       } else {
         await finish(claim, 'SUCCEEDED', null, output, runStatus(status))

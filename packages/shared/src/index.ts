@@ -51,10 +51,13 @@ export type { AgentDefinitionView, AgentRunView, AgentSessionView, AgentStatus, 
 
 export type {
   SpeechAudioRate, SpeechCapabilities, SpeechContract, SpeechErrorCode, SpeechErrorResponse, SpeechHealth,
-  SpeechLanguage, SpeechLimits, SpeechSynthesisInput, SpeechTranscript, SpeechUnavailableReason, SpeechWavFormat,
+  SpeechLanguage, SpeechLimits, SpeechSynthesisInput, SpeechTranscript, SpeechUnavailableReason, SpeechWavFormat, VoiceStage, VoiceStatus,
 } from './speech.js'
 
 export type {
-  ChatCapability, ChatMode, ChatTurn, ConversationSnapshot, ConversationSummary, Page,
+  AssistantMode, AssistantOptions, AssistantProfile, AssistantSelection, ChatCapability, ChatMode, ChatSubmission,
+  ChatTurn, ConversationSnapshot, ConversationSummary, Page, TurnResolution,
   TaskCounts, TaskDetail, TaskScope, TaskStage, TaskStatus, TaskSummary, TaskType,
 } from './workspace.js'
+
+export type { Artifact, ArtifactContent, Notice, NoticeKind, WorkspacePreferences } from './results.js'

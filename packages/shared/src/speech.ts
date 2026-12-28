@@ -79,3 +79,18 @@ export type SpeechErrorCode = SpeechUnavailableReason | 'invalid_http' | 'invali
 export interface SpeechErrorResponse {
   error: { code: SpeechErrorCode }
 }
+
+export interface VoiceStatus {
+  stt: boolean
+  tts: boolean
+  voice: string | null
+  maxSeconds: number
+  maxBytes: number
+  admin?: { version: string | null; state: string; latencyMs: number | null; sttSlots: number; ttsSlots: number; timings?: { sttP50: number | null; sttP95: number | null; ttsP50: number | null; ttsP95: number | null } }
+}
+
+export interface VoiceStage {
+  id: string
+  sttMs: number
+  ttsMs: number | null
+}

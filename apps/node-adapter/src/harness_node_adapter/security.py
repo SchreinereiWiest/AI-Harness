@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 from aiohttp.abc import AbstractResolver
 
-MAX_INPUT = 16_384
+MAX_INPUT = 32 * 1024
 MAX_REQUEST = 128 * 1024
 MAX_REPLY = 512 * 1024
 MODEL_PATH = "/api/agent-gateway/v1/chat/completions"
@@ -154,7 +154,7 @@ class Settings:
                 (tools and not (data["text_approved"] and data["tools_approved"]))):
             raise ValueError("invalid model or tool policy")
         for field, low, high in (("port", 1024, 65535), ("timeout", 30, 900), ("context", 64000, 65536),
-                                 ("output", 64, 2048), ("model_calls", 1, 12), ("tool_calls", 0, 8)):
+                                 ("output", 64, 8192), ("model_calls", 1, 12), ("tool_calls", 0, 8)):
             if type(data[field]) is not int or not low <= data[field] <= high:
                 raise ValueError("invalid adapter limit")
         if data["output"] >= data["context"] or bool(tools) != bool(data["tool_calls"]):

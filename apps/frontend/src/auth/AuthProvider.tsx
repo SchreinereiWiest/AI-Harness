@@ -37,11 +37,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     window.addEventListener('harness-session-expired', verify)
     window.addEventListener('focus', verify)
+    window.addEventListener('online', verify)
     const timer = setInterval(() => { if (!document.hidden) verify() }, 30000)
     return () => {
       controller.abort()
       clearInterval(timer)
       window.removeEventListener('focus', verify)
+      window.removeEventListener('online', verify)
       window.removeEventListener('harness-session-expired', verify)
     }
   }, [identity])

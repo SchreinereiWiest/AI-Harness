@@ -8,6 +8,7 @@ import type { createAuth } from '../auth/router.js'
 import type { ComputeModule } from '../compute/index.js'
 import type { AgentConfig } from '../agents/config.js'
 import type { InferenceConfig } from '../inference/validation.js'
+import { selectionFields } from '../assistant/profiles.js'
 import { conversations, summary, turnIsActive } from './store.js'
 
 const uuid = z.uuid()
@@ -34,6 +35,7 @@ export function createConversationsRouter(db: Database, auth: ReturnType<typeof 
       next(new ApiError(403, 'ORIGIN_FORBIDDEN', 'Request origin is not allowed.'))
     } else next()
   }, auth.requireSession, writeLimit, json({ limit: '40kb' }))
+  router.get('/options', async (_req, res) => { res.json(await store.options()) })
   router.get('/capabilities', async (_req, res) => { res.json(await store.capabilities()) })
   router.get('/', async (req, res) => {
     const { q, archived, cursor } = parse(list, req.query)
@@ -73,8 +75,8 @@ export function createConversationsRouter(db: Database, auth: ReturnType<typeof 
     res.json(await store.recent(parse(uuid, req.params.id), res.locals.user!.id, before))
   })
   router.post('/:id/turns', async (req, res) => {
-    const input = parse(z.union([z.strictObject({ text: z.string().trim().min(1).max(8192) }),
-      z.strictObject({ action: z.enum(['retry', 'regenerate']), turnId: uuid })]), req.body)
+    const input = parse(z.union([z.strictObject({ ...selectionFields, text: z.string().trim().min(1).max(8192), voiceId: uuid.optional(), resultId: uuid.optional(), resultVersion: z.number().int().min(1).max(30).optional() }),
+      z.strictObject({ ...selectionFields, action: z.enum(['retry', 'regenerate', 'continue']), turnId: uuid })]), req.body)
     res.status(202).json(await store.submit(parse(uuid, req.params.id), res.locals.user!.id, parse(uuid, req.get('Idempotency-Key')), input))
   })
   router.post('/:id/turns/:turn/cancel', async (req, res) => {

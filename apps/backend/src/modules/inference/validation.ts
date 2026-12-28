@@ -7,11 +7,19 @@ const digest = z.string().trim().min(1).max(256)
 const kind = z.enum(['CHAT', 'EMBED'])
 const contextTokens = z.number().int().min(512).max(32768)
 
+export const outputLimit = z.number().int().min(1).max(16384)
+export function maxOutput(policy: { maxContext: number; maxOutput?: number }) {
+  return Math.min(policy.maxOutput ?? 2048, policy.maxContext - 1)
+}
+
 export const modelPolicySchema = z.strictObject({
   name,
   digest: digest.optional(),
   kinds: z.array(kind).min(1).max(2).refine((value) => new Set(value).size === value.length),
   maxContext: z.number().int().min(512).max(65536),
+  defaultOutput: outputLimit.optional(),
+  maxOutput: outputLimit.optional(),
+  timeoutMs: z.number().int().min(10000).max(900000).optional(),
   memoryMiB: z.number().int().min(1).max(262144).optional(),
   residentMiB: z.number().int().min(1).max(262144).optional(),
   exclusiveTest: z.boolean().optional(),
@@ -21,7 +29,8 @@ export const modelPolicySchema = z.strictObject({
 }).refine((value) => (!value.residentMiB || (value.memoryMiB && value.residentMiB <= value.memoryMiB)) &&
   Boolean(value.memoryMiB || value.exclusiveTest) && (value.maxContext <= 32768 || value.agent === true) &&
   (!value.agent || Boolean(value.memoryMiB && value.digest && value.kinds.includes('CHAT'))) &&
-  (!value.agentTools || value.agent === true))
+  (!value.agentTools || value.agent === true) && (!value.maxOutput || value.maxOutput < value.maxContext) &&
+  (!value.defaultOutput || value.defaultOutput <= maxOutput(value)))
 
 export const modelPolicies = z.array(modelPolicySchema).max(32).refine((policies) =>
   new Set(policies.map((value) => value.name)).size === policies.length)
@@ -56,9 +65,9 @@ const request = z.discriminatedUnion('kind', [
     kind: z.literal('CHAT'),
     messages: z.array(z.strictObject({
       role: z.enum(['user', 'assistant', 'system']),
-      content: z.string().min(1).max(8192).refine((value) => Boolean(value.trim())),
+      content: z.string().min(1).max(32768).refine((value) => Boolean(value.trim())),
     })).min(1).max(24),
-    outputTokens: z.number().int().min(1).max(2048),
+    outputTokens: outputLimit,
     temperature: z.number().min(0).max(2).optional(),
     thinking: z.boolean().optional(),
   }),
@@ -79,7 +88,7 @@ export function parseInferenceRequest(input: unknown): InferenceRequest {
       const bytes = value.messages.reduce((total, message) => total + Buffer.byteLength(message.content) + 24, 0)
       const validRoles = value.messages.at(-1)?.role === 'user' && value.messages.every((message, index) =>
         message.role !== 'system' || index === 0)
-      if (validRoles && bytes <= 16384 && bytes + value.outputTokens <= value.contextTokens) return value
+      if (validRoles && bytes + value.outputTokens <= value.contextTokens) return value
     } else {
       const lengths = value.input.map((text) => Buffer.byteLength(text))
       if (lengths.every((length) => length <= value.contextTokens) &&
@@ -91,7 +100,7 @@ export function parseInferenceRequest(input: unknown): InferenceRequest {
 
 const serviceTool = z.enum(['demo_status', 'demo_draft'])
 const callId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
-const text = z.string().max(16384)
+const text = z.string().max(49152)
 const agentCall = z.strictObject({
   id: callId, name: serviceTool, arguments: z.record(z.string().max(64), z.string().max(512)),
 })
@@ -104,7 +113,7 @@ const agentChat = z.strictObject({
   ...selection, routing: z.literal('MANUAL'), kind: z.literal('CHAT'), agent: z.literal(true),
   contextTokens: z.number().int().min(512).max(65536),
   messages: z.array(agentMessage).min(1).max(48),
-  outputTokens: z.number().int().min(1).max(2048), thinking: z.boolean(), tools: z.array(serviceTool).max(2),
+  outputTokens: z.number().int().min(1).max(8192), thinking: z.boolean(), tools: z.array(serviceTool).max(2),
 })
 
 export function parseScheduledInference(input: unknown): ScheduledInference {

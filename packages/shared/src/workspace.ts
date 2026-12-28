@@ -1,7 +1,50 @@
 import type { AgentRunView, AgentStatus } from './agents.js'
-import type { JobStatus, JobView, JobKind } from './inference.js'
+import type { JobStatus, JobView, JobKind, InferenceModel } from './inference.js'
 
 export type ChatMode = 'DIRECT' | 'AGENT'
+export type AssistantMode = 'AUTO' | 'DIRECT' | 'AGENT' | 'ANALYSIS' | 'CREATIVE'
+export interface AssistantSelection {
+  mode?: AssistantMode
+  profileId?: string
+  model?: InferenceModel
+  outputTokens?: number
+  context?: 'recent' | 'message'
+}
+export type ChatSubmission = ({ text: string; voiceId?: string; resultId?: string; resultVersion?: number } & AssistantSelection) |
+  ({ action: 'retry' | 'regenerate' | 'continue'; turnId: string } & AssistantSelection)
+export interface AssistantProfile {
+  id: string
+  version: number
+  enabled: boolean
+  name: string
+  description: string
+  modes: Exclude<AssistantMode, 'AUTO'>[]
+  models: InferenceModel[]
+  defaultOutput?: number
+  maxOutput?: number
+  systemPrompt?: string
+}
+export interface AssistantOptions {
+  modes: ChatCapability[]
+  profiles: AssistantProfile[]
+  models: { model: InferenceModel; maxOutput: number; context: number }[]
+}
+export interface TurnResolution {
+  version: number
+  profileId: string
+  profileVersion: number
+  profileName: string
+  requested: AssistantMode
+  mode: Exclude<AssistantMode, 'AUTO'>
+  reason: 'SELECTED' | 'QUICK_QUESTION' | 'COMPLEX_ANALYSIS' | 'MULTI_STEP'
+  classification: 'LOCAL'
+  model: string
+  context: number
+  output: number
+  tools: string[]
+  resultId?: string
+  resultVersion?: number
+}
 export type TaskType = 'job' | 'run'
 export type TaskStatus = JobStatus | AgentStatus
 export type TaskStage = 'waiting' | 'active' | 'approval' | 'done' | 'failed' | 'stopped'
@@ -32,6 +75,8 @@ export interface ChatTurn {
   finishReason: 'length' | null
   task: { type: TaskType; id: string }
   originId: string | null
+  resolution?: TurnResolution
+  voiceId?: string | null
 }
 
 export interface ConversationSnapshot {
@@ -40,7 +85,7 @@ export interface ConversationSnapshot {
 }
 
 export interface ChatCapability {
-  mode: ChatMode
+  mode: AssistantMode
   available: boolean
   label: string
 }
@@ -64,5 +109,6 @@ export interface TaskSummary {
 }
 
 export type TaskCounts = Record<TaskStage, number>
-export type TaskDetail = { type: 'job'; job: JobView; conversationId: string | null } |
-  { type: 'run'; run: AgentRunView; conversationId: string | null }
+type TaskLinks = { conversationId: string | null; turnId?: string; voice?: import('./speech.js').VoiceStage;
+  resolution?: TurnResolution }
+export type TaskDetail = TaskLinks & ({ type: 'job'; job: JobView } | { type: 'run'; run: AgentRunView })

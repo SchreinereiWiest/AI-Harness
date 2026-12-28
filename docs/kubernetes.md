@@ -276,3 +276,22 @@ Für M2.2 die folgende Reihenfolge verwenden.
 | M2 wartet auf Ressourcen | Digest, installierten Modellbestand, frische GPU-Metriken, VRAM-Richtlinie, Drain und konkurrierende Ollama- oder ComfyUI-Last prüfen. |
 | `RESIDENCY_UNSUPPORTED` | `/api/version`, die dafür geprüfte Version in `ollamaResidency` und die Zuordnung zum lesenden Inventar-Endpunkt vergleichen. |
 | `MODEL_RELEASE_UNCONFIRMED` | Prüfen, ob ein weiterer Client den Runner verwendet oder dessen Frist erneuert. Inventar und GPU-Messungen vergleichen. |
+
+## 8. Assistant-Arbeitsplatz und Speech Bridge
+
+Die Workspace-Migration folgt auf M2.2 und die Chat-/Aufgaben-Migrationen. Nach dem Datenbank-Backup zuerst die Migration mit dem vorhandenen Migrationsjob anwenden, dann Backend, Worker und Frontend als denselben Release-Stand prüfen. Die sechs lokalen Profilvorlagen werden durch die Migration angelegt. Bestehende Modellprofile behalten ihr bisheriges maximales Ausgabelimit von 2.048 Tokens, bis ihre Policy explizit geändert wird. Freigegebene höhere Grenzen gehören zunächst in eine Testkonfiguration mit passendem Kontextfenster, gemessenem VRAM-Bedarf und abgestimmter Header- und Gesamtlaufzeit. Für Hermes zusätzlich `output` und optional `totalOutput` sowie die maximale Ausgabe des Node-Adapters abstimmen. Der Backend-Handshake begrenzt ältere Adapter weiterhin auf 2.048 Tokens.
+
+Die Sprachfunktion nutzt den vorhandenen HTTPS-Listener vor der nativen Bridge. Das folgende Beispiel ergänzt die gemeinsame Konfiguration. Die Liste der bestehenden Compute-Ziele wird beibehalten und um den Speech-Eintrag erweitert.
+
+```yaml
+data:
+  SPEECH_URL: https://speech.example.invalid:18445
+  COMPUTE_TARGETS: |
+    [
+      {"service":"speech","url":"https://speech.example.invalid:18445","addresses":["192.0.2.10"],"tokenEnv":"COMPUTE_SECRET_SPEECH"}
+    ]
+```
+
+`COMPUTE_SECRET_SPEECH` bezeichnet einen dedizierten Bridge-Bearer im vorhandenen Compute-Secret. Stelle die interne CA über das bestehende CA-Volume und `NODE_EXTRA_CA_CERTS` bereit. Nutze HTTPS mit den vier festen Pfaden und beschränke Proxy und Firewall auf die tatsächlichen Harness-Quellen. Prüfe das Admin-Dashboard **Integrationen** vor der Mikrofonabnahme. [Speech-Bridge-Proxy, CA und Limits](../infrastructure/nixos/speech-bridge.md)
+
+Zum Rollback die betroffenen Nodes in Drain setzen, laufende Aufträge und Freigaben auslaufen lassen und die Sprechfunktion über die Konfiguration abschalten. Die vorherigen kompatiblen Images und den dazugehörigen Node-Adapter wieder aktivieren. Additive Workspace-Tabellen und Daten beim einfachen Image-Rollback erhalten. Für die Produktivabnahme mit synthetischen Testdaten eine lokale Sprachfrage vom Mikrofon über STT und den regulären Kindauftrag bis zur hörbaren Antwort verfolgen. GPU-Claims, Wartezeit, TTFT und Audiozeit separat erfassen. Browser-Installation und Gerätewechsel auf tatsächlich eingesetzten Geräten prüfen.
