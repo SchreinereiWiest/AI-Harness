@@ -1,3 +1,5 @@
+import { isAppOperation, profileFor } from '../integrations/catalog.js'
+import { effectiveBindings, type AppBindings } from '../integrations/policy.js'
 import { Router, json as body } from 'express'
 import { z } from 'zod'
 import type { AssistantOptions, AssistantProfile, AssistantSelection, ChatCapability, ChatMode, TurnResolution } from '@ai-harness/shared'
@@ -77,18 +79,37 @@ async function choices(db: Database | Tx, compute: ComputeModule, config: AgentC
   return { available, models, agent }
 }
 
+const domainProfiles = new Set<string>([...Object.values(profileFor), 'trading'])
+const domainIntents = {
+  firma: /\b(geschäft|firma|firmenaufgaben|carpenters|aufmaß|kundenprojekt)\b/i,
+  design: /\b(designreferenzen?|moodboards?|design[ -]suite|möbelstil|bildbibliothek)\b/i,
+  home: /\b(pv(?:[- ]ertrag)?|solarleistung|wetter|home[ -]assistant|wohnzimmerlicht|energieertrag)\b/i,
+  trading: /\b(depot|watchlist|börse|aktienkurs|trading[ -]?cockpit|portfolioübersicht)\b/i,
+}
+
+export function domainIntent(text: string) {
+  const matches = Object.entries(domainIntents).filter(([, pattern]) => pattern.test(text)).map(([profile]) => profile)
+  if (matches.length > 1) throw new ApiError(422, 'ASSISTANT_CONTEXT_AMBIGUOUS', 'Choose one application context for this request.')
+  return matches[0]
+}
+
 const names = { AUTO: 'Automatisch', DIRECT: 'Schnell', AGENT: 'Agent', ANALYSIS: 'Analyse', CREATIVE: 'Kreativ' } as const
 
-export async function assistantOptions(db: Database, compute: ComputeModule, config: AgentConfig | null): Promise<AssistantOptions> {
+export async function assistantOptions(db: Database, compute: ComputeModule, config: AgentConfig | null, ownerId?: string): Promise<AssistantOptions> {
   const { available, models, agent } = await choices(db, compute, config)
-  const offered = available.flatMap((profile) => {
+  const offered = (await Promise.all(available.map(async profile => {
+    if (domainProfiles.has(profile.id)) {
+      if (!agent?.manifest || !ownerId || profile.id === 'trading') return []
+      const bindings = await effectiveBindings(db, ownerId, profile.id)
+      if (!agent.tools.some(name => Object.hasOwn(bindings, name))) return []
+    }
     const approved = models.filter(({ model }) => allows(profile, model))
-    const modes = profile.modes.filter((mode) => mode === 'AGENT' ? agent && allows(profile, agent.model) && (!profile.systemPrompt || agent.profilePrompts) :
-      approved.some((model) => mode !== 'ANALYSIS' || model.context >= 8192 && model.maxOutput > 2048))
+    const modes = profile.modes.filter((mode) => (!domainProfiles.has(profile.id) || mode === 'AGENT') && (mode === 'AGENT' ? agent && allows(profile, agent.model) && (!profile.systemPrompt || agent.profilePrompts) :
+      approved.some((model) => mode !== 'ANALYSIS' || model.context >= 8192 && model.maxOutput > 2048)))
     if (!modes.length) return []
     const { systemPrompt: _systemPrompt, ...safe } = profile
     return [{ ...safe, modes, models: safe.models.map((model) => ({ ...model, digest: null })) }]
-  })
+  }))).flat()
   const modes: ChatCapability[] = Object.entries(names).map(([key, label]) => {
     const mode = key as keyof typeof names
     return { mode, label, available: mode === 'AUTO' ? offered.length > 0 : offered.some((profile) => profile.modes.includes(mode)) }
@@ -107,34 +128,46 @@ export function classify(text: string) {
 }
 
 export async function resolveAssistant(db: Database | Tx, compute: ComputeModule, config: AgentConfig | null,
-  selection: AssistantSelection, chatMode: ChatMode, text: string) {
+  selection: AssistantSelection, chatMode: ChatMode, text: string, ownerId?: string) {
   const { available, models, agent } = await choices(db, compute, config)
-  const profile = available.find((item) => item.id === (selection.profileId ?? 'allgemein'))
-  if (!profile) throw unavailable()
   const requested = selection.mode ?? chatMode
+  const intent = requested === 'AUTO' && !selection.profileId ? domainIntent(text) : undefined
+  const profileId = selection.profileId ?? intent ?? 'allgemein'
+  const domain = domainProfiles.has(profileId)
+  if (domain && profileId === 'trading') throw new ApiError(422, 'ASSISTANT_APP_UNAVAILABLE', 'Application capabilities are unavailable.')
+  const profile = available.find(item => item.id === profileId)
+  if (!profile) throw unavailable()
   const reason = classify(text)
+  let bindings: AppBindings | undefined
+  if (domain) {
+    if (!ownerId || !agent?.manifest || !['AUTO', 'AGENT'].includes(requested)) throw new ApiError(422, 'ASSISTANT_APP_UNAVAILABLE', 'Application capabilities are unavailable.')
+    const allowed = await effectiveBindings(db, ownerId, profileId)
+    bindings = Object.fromEntries(agent.tools.flatMap(name => allowed[name] ? [[name, allowed[name]]] : []))
+    if (!Object.keys(bindings).length) throw new ApiError(422, 'ASSISTANT_APP_UNAVAILABLE', 'Application capabilities are unavailable.')
+  }
+  const demo = agent?.tools.filter(name => !isAppOperation(name)) ?? []
   const eligible = models.filter(({ model }) => allows(profile, model) && (!selection.model || (selection.model.nodeId === model.nodeId && selection.model.name === model.name &&
     (!selection.model.digest || selection.model.digest === model.digest))))
   const analysis = eligible.filter((item) => item.context >= 8192 && item.maxOutput > 2048)
   const agentAllowed = agent && profile.modes.includes('AGENT') && allows(profile, agent.model) && !selection.model && (!profile.systemPrompt || agent.profilePrompts)
   const mode = requested === 'AUTO'
-    ? reason === 'MULTI_STEP' && agentAllowed && !agent.tools.length && !selection.outputTokens ? 'AGENT'
+    ? domain ? 'AGENT' : reason === 'MULTI_STEP' && agentAllowed && !demo.length && !selection.outputTokens ? 'AGENT'
       : reason === 'COMPLEX_ANALYSIS' && profile.modes.includes('ANALYSIS') && analysis.length ? 'ANALYSIS'
       : profile.modes.includes('DIRECT') && eligible.length ? 'DIRECT'
       : profile.modes.includes('CREATIVE') && eligible.length ? 'CREATIVE'
       : profile.modes.includes('ANALYSIS') && analysis.length ? 'ANALYSIS'
-      : agentAllowed && !agent.tools.length && !selection.outputTokens ? 'AGENT' : null
+      : agentAllowed && !demo.length && !selection.outputTokens ? 'AGENT' : null
     : requested
   if (!mode || !profile.modes.includes(mode)) throw unavailable()
 
   const base = {
     version: 1, profileId: profile.id, profileVersion: profile.version, profileName: profile.name,
-    requested, mode, reason: requested === 'AUTO' ? reason : 'SELECTED', classification: 'LOCAL',
+    requested, mode, reason: requested === 'AUTO' ? intent ? 'APPLICATION_INTENT' : reason : 'SELECTED', classification: 'LOCAL',
   } as const
   if (mode === 'AGENT') {
     if (!agentAllowed || selection.outputTokens !== undefined || profile.maxOutput && agent.output > profile.maxOutput) throw unavailable()
-    const resolution: TurnResolution = { ...base, model: agent.model.name, context: agent.context, output: agent.output, tools: agent.tools }
-    return { resolution, direct: null, prompt: '' }
+    const resolution: TurnResolution = { ...base, model: agent.model.name, context: agent.context, output: agent.output, tools: bindings ? Object.keys(bindings) : demo }
+    return { resolution, direct: null, prompt: '', bindings }
   }
 
   const model = (mode === 'ANALYSIS' ? analysis : eligible)
@@ -146,7 +179,7 @@ export async function resolveAssistant(db: Database | Tx, compute: ComputeModule
   model.maxOutput, profile.maxOutput ?? Infinity, selection.mode ? Math.floor(context / 2) : Math.floor(context / 4))
   const resolution: TurnResolution = { ...base, model: model.model.name, context, output, tools: [] }
   return { resolution, direct: { model: model.model, routing: selection.model || profile.models.length ? 'MANUAL' as const : 'AUTO' as const },
-    prompt: profile.systemPrompt ?? '' }
+    prompt: profile.systemPrompt ?? '', bindings: undefined }
 }
 
 export async function instructionsForRun(db: Database, runId: string) {

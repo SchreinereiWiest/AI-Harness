@@ -1,3 +1,6 @@
+import { authorizeOperation } from '../integrations/policy.js'
+import { isAppOperation } from '../integrations/catalog.js'
+import { toolSchema, toolsForRun } from './tool-catalog.js'
 import { randomUUID } from 'node:crypto'
 import type { AgentStatus } from '@ai-harness/shared'
 import { failureState } from '../../adapters/compute/transport.js'
@@ -16,6 +19,7 @@ export async function handshake(runtime: Hermes, config: AgentConfig, signal: Ab
   return models.includes(config.runtimeModel) && bridge?.pin === config.pin &&
     (bridge.run_timeout_seconds === undefined || bridge.run_timeout_seconds * 1000 >= config.timeoutMs) &&
     config.output <= (bridge.max_output_tokens ?? 2048) && (!config.profilePrompts || bridge.profile_instructions === true) &&
+    (!config.manifest || bridge.tool_manifest === 1) &&
     bridge.effective_tools.length === allowed.size && new Set(bridge.effective_tools).size === allowed.size &&
     bridge.effective_tools.every((name) => allowed.has(name)) &&
     toolsets.filter((set) => set.enabled).every((set) => set.tools.length > 0 && set.tools.every((name) => allowed.has(name)))
@@ -97,8 +101,12 @@ export function createAgentWorker(db: Database, config: AgentConfig | null, runt
       }
       let ready = false
       let instructions: string | undefined
+      const names = toolsForRun(config.tools, claim.appBindings)
       try {
         instructions = await instructionsForRun(db, claim.id)
+        for (const name of names) if (isAppOperation(name)) {
+          await authorizeOperation(db, claim.session.ownerId, claim.appBindings, name, null)
+        }
         ready = Date.now() < claim.deadline.getTime() && claim.session.agent.enabled &&
           (!instructions || Boolean(config.profilePrompts)) && claim.agentVersion === claim.session.agent.version && await handshake(runtime, config, signal)
       } catch {
@@ -114,7 +122,7 @@ export function createAgentWorker(db: Database, config: AgentConfig | null, runt
       if (!armed || armed.status !== 'RUNNING' || !armed.payload) return
       try {
         const result = await runtime.submit(armed.payload, armed.idempotencyKey,
-          delegation(config, armed.id, armed.session.ownerId, armed.deadline), signal, instructions)
+          delegation(config, armed.id, armed.session.ownerId, armed.deadline), signal, instructions, config.manifest ? names.map(toolSchema) : undefined)
         if (!result.runId) {
           await finish(claim, result.status === 429 ? 'FAILED' : 'INTERRUPTED',
             result.status === 429 ? 'RUNTIME_BUSY' : 'RUNTIME_IDEMPOTENCY_CONFLICT')

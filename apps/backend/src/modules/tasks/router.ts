@@ -6,7 +6,7 @@ import type { Database } from '../../db/client.js'
 import { ApiError } from '../../http/errors.js'
 import { snapshotStreams } from '../../http/snapshots.js'
 import type { createAuth } from '../auth/router.js'
-import { runDetails, view as runView } from '../agents/store.js'
+import { runDetails, authorizedRunView } from '../agents/store.js'
 import { metadata, view as jobView } from '../inference/views.js'
 
 const stages = ['waiting', 'active', 'approval', 'done', 'failed', 'stopped'] as const
@@ -137,8 +137,8 @@ async function details(db: Database, refs: string[], scope: TaskScope, user: Use
   return [
     ...jobRows.map((row): TaskDetail => ({ type: 'job', job: jobView(row, user.id, !own),
       ...links(row) })),
-    ...runRows.map((row): TaskDetail => ({ type: 'run', run: runView(row, user.id, !own),
-      ...links(row) })),
+    ...await Promise.all(runRows.map(async (row): Promise<TaskDetail> => ({ type: 'run',
+      run: await authorizedRunView(db, row, user.id, !own), ...links(row) }))),
   ]
 }
 

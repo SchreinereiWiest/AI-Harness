@@ -12,6 +12,7 @@ import { createCompute } from '../src/modules/compute/index.js'
 import { readComputeConfig } from '../src/modules/compute/config.js'
 import { createComputeMonitor } from '../src/modules/compute/monitor.js'
 import { parseNvidiaMetrics } from '../src/adapters/compute/nvidia.js'
+import { comfySourceRevision } from '../src/adapters/compute/comfy.js'
 import { createTargetPolicy } from '../src/adapters/compute/policy.js'
 import { createTargetClient } from '../src/adapters/compute/transport.js'
 import { createOllamaInference, readChat, readEmbeddings, type InferenceProvider } from '../src/adapters/compute/inference.js'
@@ -200,6 +201,24 @@ test('database and API handle parallel claims, routing, cancellation, ownership,
   assert.equal(routeJob({ ...input, routing: 'AUTO', model: { ...input.model, digest: 'another-digest' } }, observed, []).selected, null)
   const damaged = observed.map((entry) => ({ ...entry, status: { ...entry.status, gpuState: 'unavailable' as const } }))
   assert.equal(routeJob(input, damaged, []).reason, 'TELEMETRY_UNAVAILABLE')
+
+  const renderModel = { nodeId: node.id, name: 'comfy-text-to-image-v1', digest: 'fixture-render' } as const
+  const render: InferenceRequest = {
+    kind: 'RENDER', contract: renderModel.name, model: renderModel, routing: 'MANUAL', contextTokens: 512,
+    turnId: randomUUID(), prompt: 'Synthetischer Hocker', seed: 1, size: '512x512', steps: 12,
+  }
+  const withRender = observed.map(value => value.node.id !== node.id ? value : ({
+    ...value, render: {
+      nodeId: node.id, url: 'https://render.fixture.test', digest: renderModel.digest, verifiedExclusiveInstance: true as const,
+      timeoutMs: 120000, template: { version: renderModel.name, sourceRevision: comfySourceRevision,
+        providerVersion: '1.2.3', checkpoint: 'fixture.safetensors', checkpointSha256: 'a'.repeat(64), estimatedMiB: 1024 },
+    },
+  }))
+  const fixtureClaim = { nodeId: node.id, reservedMiB: 1024, held: false, decision: 'RENDER_EXCLUSIVE' }
+  assert.equal(routeJob(render, withRender, []).reason, 'RENDER_EXCLUSIVE')
+  assert.equal(routeJob(render, withRender, [{ ...fixtureClaim, decision: 'MANUAL_NODE' }]).selected, null)
+  assert.equal(routeJob(input, withRender, [fixtureClaim]).selected, null)
+  assert.equal(routeJob(render, withRender, [{ ...fixtureClaim, held: true }]).reason, 'NODE_HELD')
 
   const second = await store.enqueue(owner.id, randomUUID(), input)
   const claims = await Promise.all([store.claim('worker-one', observed), store.claim('worker-two', observed)])

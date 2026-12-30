@@ -1,3 +1,5 @@
+import { assertRenderTurn } from './render.js'
+import { assertVisionInput } from './vision.js'
 import { createHash } from 'node:crypto'
 import type { AgentToolCall, InferenceRequest, ScheduledInference, JobEvent, JobStatus } from '@ai-harness/shared'
 import { Prisma } from '../../../generated/prisma/client.js'
@@ -98,6 +100,10 @@ export function createJobStore(db: Database, config: InferenceConfig) {
       if (previous.fingerprint !== fingerprint) throw new ApiError(409, 'IDEMPOTENCY_CONFLICT', 'The request key was already used.')
       return previous
     }
+    if (input.kind === 'RENDER') await assertRenderTurn(tx, ownerId, input.turnId)
+    const image = input.kind === 'VISION' ? input.image :
+      input.kind === 'MULTIMODAL_EMBED' && input.value.modality === 'image' ? input.value.image : undefined
+    if (image) await assertVisionInput(tx, ownerId, image)
     await recover(tx, now)
     const active = { status: { in: [...queuedOrRunning] } }
     if (await tx.inferenceJob.count({ where: { ...active, ownerId } }) >= 8 ||
@@ -105,7 +111,7 @@ export function createJobStore(db: Database, config: InferenceConfig) {
       throw new ApiError(429, 'INFERENCE_QUEUE_FULL', 'The inference queue is full.')
     }
     return tx.inferenceJob.create({ data: {
-      ownerId, idempotencyKey: key, fingerprint, kind: input.kind, routing: input.routing,
+      ownerId, idempotencyKey: key, fingerprint, inputFileId: image?.id, kind: input.kind, routing: input.routing,
       interactive: input.kind === 'CHAT', requestedNodeId: input.model.nodeId,
       modelName: input.model.name, modelDigest: input.model.digest, request: json(input), retryOfId,
       createdAt: now, nextCheckAt: now, runUntil: budget?.runUntil,

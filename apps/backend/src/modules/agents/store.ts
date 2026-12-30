@@ -1,3 +1,4 @@
+import { mayReadAppRun, type AppBindings } from '../integrations/policy.js'
 import { createHash, randomUUID } from 'node:crypto'
 import type { AgentRunView, AgentStatus } from '@ai-harness/shared'
 import { Prisma } from '../../../generated/prisma/client.js'
@@ -45,11 +46,17 @@ export function view(row: Run, owner: string, operating = false): AgentRunView {
     steps: row.steps.map((step) => ({
       id: step.id, kind: step.kind as 'MODEL' | 'TOOL', name: step.name, state: step.job?.status ?? step.state,
       jobId: step.jobId,
-      reason: step.job?.reason,
+      reason: step.job?.reason ?? ((step.state === 'FAILED' || step.state === 'UNKNOWN') &&
+        step.result && typeof step.result === 'object' && !Array.isArray(step.result) &&
+        typeof step.result.reason === 'string' ? step.result.reason : undefined),
       approval: step.approval ? { state: step.approval.state, expiresAt: step.approval.expiresAt.toISOString() } : undefined,
       ...(retained ? { arguments: step.arguments, result: step.result } : {}),
     })),
   }
+}
+
+export async function authorizedRunView(db: Database, row: Run, owner: string, operating = false) {
+  return view(row, owner, operating || row.session.ownerId === owner && !await mayReadAppRun(db, owner, row.appBindings))
 }
 
 export function createAgentStore(db: Database, config: AgentConfig | null, retentionHours: number) {
@@ -59,7 +66,7 @@ export function createAgentStore(db: Database, config: AgentConfig | null, reten
     payload: null, worker: null, leaseUntil: null,
   })
   async function enqueue(tx: Tx, ownerId: string, key: string, input: {
-    sessionId?: string; text?: string; retryOfId?: string; exactContext?: boolean; context?: { user: string | null; assistant: string | null }[];
+    sessionId?: string; text?: string; retryOfId?: string; exactContext?: boolean; bindings?: AppBindings; context?: { user: string | null; assistant: string | null }[];
   }) {
     const hash = fingerprint(input)
     const replay = await tx.agentRequestKey.findUnique({ where: { ownerId_key: { ownerId, key } } })
@@ -75,13 +82,16 @@ export function createAgentStore(db: Database, config: AgentConfig | null, reten
     const before = input.retryOfId && await tx.agentRun.findFirst({
       where: { id: input.retryOfId, session: { ownerId } }, include: runDetails,
     })
-    if (input.retryOfId && (!before || !view(before, ownerId).canRetry)) throw absent()
+    if (input.retryOfId && (!before || Object.keys(before.appBindings as object).length || !view(before, ownerId).canRetry)) throw absent()
     const text = before ? before.input! : input.text!
     const sessionId = before ? before.sessionId : input.sessionId
     const session = sessionId
       ? await tx.agentSession.findFirst({ where: { id: sessionId, ownerId, agentId } })
       : await tx.agentSession.create({ data: { agentId, ownerId } })
     if (!session) throw absent()
+    if (sessionId && await tx.agentRun.count({ where: { sessionId: session.id, NOT: { appBindings: { equals: {} } } } })) {
+      throw absent()
+    }
     const state = { status: { in: active } }
     if (await tx.agentRun.count({ where: { ...state, session: { ownerId } } }) >= 4 ||
         await tx.agentRun.count({ where: state }) >= 64 ||
@@ -105,7 +115,7 @@ export function createAgentStore(db: Database, config: AgentConfig | null, reten
     const id = randomUUID()
     const row = await tx.agentRun.create({ data: {
       id, sessionId: session.id, input: text, payload, idempotencyKey: id, fingerprint: hash, profile: config.signature,
-      agentVersion: definition.version, deadline: new Date(Date.now() + config.timeoutMs), retryOfId: input.retryOfId,
+      agentVersion: definition.version, appBindings: input.bindings ? json(input.bindings) : undefined, deadline: new Date(Date.now() + config.timeoutMs), retryOfId: input.retryOfId,
       events: json([{ at: new Date().toISOString(), type: 'QUEUED' }]),
     }, include: runDetails })
     await tx.agentRequestKey.create({ data: { ownerId, key, runId: row.id } })

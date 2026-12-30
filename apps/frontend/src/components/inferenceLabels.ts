@@ -1,4 +1,9 @@
-import type { JobStatus } from '@ai-harness/shared'
+import type { JobKind, JobStatus } from '@ai-harness/shared'
+
+export const jobKindLabels: Record<JobKind, string> = {
+  CHAT: 'Inferenz', EMBED: 'Text-Embedding', VISION: 'Bildanalyse', RENDER: 'Lokaler Render',
+  MULTIMODAL_EMBED: 'Bild-/Text-Embedding',
+}
 
 export const jobLabels: Record<JobStatus, string> = {
   QUEUED: 'Eingereiht',
@@ -12,6 +17,9 @@ export const jobLabels: Record<JobStatus, string> = {
 }
 
 const reasons: Record<string, string> = {
+  RENDER_UNAVAILABLE: 'Für diesen Auftrag ist kein freigegebener lokaler Render-Vertrag verfügbar.',
+  MULTIMODAL_EXCLUSIVE: 'Die GPU ist für diesen Bild-/Text-Embedding-Auftrag reserviert.',
+  RENDER_EXCLUSIVE: 'Die GPU ist für diesen Render-Auftrag reserviert.',
   INFERENCE_DISABLED: 'Inferenz ist für diese Node deaktiviert.',
   INFERENCE_TARGET_BLOCKED: 'Der separate Inferenz-Endpunkt braucht eine Betreiberfreigabe.',
   NODE_DRAINING: 'Die Node befindet sich in Wartung.',

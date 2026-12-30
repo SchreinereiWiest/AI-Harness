@@ -22,7 +22,7 @@ export function Playground() {
   const { result, error: resultError } = useJobStream(jobId)
   const { data: options, error: optionsError, refresh } = usePolling(api.inferenceOptions, 8000)
   const { data: resources } = usePolling(api.inferenceOverview, 5000)
-  const [kind, setKind] = useState<JobKind>('CHAT')
+  const [kind, setKind] = useState<Extract<JobKind, 'CHAT' | 'EMBED'>>('CHAT')
   const [choice, setChoice] = useState('')
   const [mode, setMode] = useState<'AUTO' | 'MANUAL'>('MANUAL')
   const [prompt, setPrompt] = useState('')
@@ -101,7 +101,7 @@ export function Playground() {
       <form className="panel node-panel node-form" onSubmit={(event) => void send(event)}>
         <div className="inference-controls">
           <label>Aufgabentyp
-            <select value={kind} onChange={(event) => setKind(event.currentTarget.value as JobKind)}>
+            <select value={kind} onChange={(event) => setKind(event.currentTarget.value as Extract<JobKind, 'CHAT' | 'EMBED'>)}>
               <option value="CHAT">Chat</option><option value="EMBED">Embedding</option>
             </select>
           </label>

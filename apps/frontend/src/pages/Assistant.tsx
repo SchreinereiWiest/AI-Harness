@@ -19,7 +19,7 @@ import { useVoice } from '../hooks/useVoice'
 
 const emptyPage: Page<ConversationSummary> = { items: [], nextCursor: null }
 const resolutionLabels = {
-  SELECTED: '', QUICK_QUESTION: 'Kurze Frage', COMPLEX_ANALYSIS: 'Vergleich oder Analyse', MULTI_STEP: 'Mehrere Schritte',
+  SELECTED: '', QUICK_QUESTION: 'Kurze Frage', COMPLEX_ANALYSIS: 'Vergleich oder Analyse', MULTI_STEP: 'Mehrere Schritte', APPLICATION_INTENT: 'Anwendungsprofil aus der Anfrage gewählt',
 } as const
 const recentSuggestions = ['Formuliere eine kurze E-Mail', 'Hilf mir, einen Plan zu erstellen', 'Erkläre mir ein Thema']
 const chatPath = (id: string) => `/assistant?chat=${id}`
@@ -110,7 +110,8 @@ function ModeControls({ selection, options, change }: { selection: AssistantSele
       {offered.map((item) => <option key={item.mode} value={item.mode}>{item.label}</option>)}
     </select>
     <select aria-label="Assistant-Profil" value={selection.profileId ?? ''} onChange={(e) => change({
-      ...selection, profileId: e.currentTarget.value, mode: 'AUTO', model: undefined, outputTokens: undefined })}>
+      ...selection, profileId: e.currentTarget.value || undefined, mode: 'AUTO', model: undefined, outputTokens: undefined })}>
+      <option value="">Automatische Profilwahl</option>
       {options?.profiles.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
     </select>
     <details className="context-menu assistant-parameters"><summary className="button quiet-action">Parameter</summary>
@@ -497,11 +498,11 @@ export function Assistant() {
   const { data: capability } = usePolling(api.voiceStatus, 10000)
   const voiceMode = query.get('voice') === '1'
   const [picked, setPicked] = useState<AssistantSelection>()
-  const profileId = picked?.profileId ?? preferences?.profileId
+  const profileId = picked ? picked.profileId : preferences?.profileId
   const profile = options?.profiles.find((item) => item.id === profileId) ??
     options?.profiles.find((item) => item.id === 'allgemein') ?? options?.profiles[0]
   const selection = { mode: query.get('mode') === 'agent' ? 'AGENT' as const : 'AUTO' as const,
-    outputTokens: preferences?.outputTokens, ...picked, profileId: profile?.id }
+    outputTokens: preferences?.outputTokens, ...picked, profileId: profileId ? profile?.id : undefined }
   const enabled = options?.modes.filter((item) => item.available && (item.mode === 'AUTO' || profile?.modes.includes(item.mode))).map((item) => item.mode) ?? []
   const mode: ChatMode = selection.mode === 'AGENT' ? 'AGENT' : 'DIRECT'
   const [drawer, setDrawer] = useState(false)
@@ -556,7 +557,8 @@ export function Assistant() {
     if (submitting.current.has(chat)) throw new ApiError(409, 'CHAT_BUSY', null)
     submitting.current.add(chat)
     setBusy((previous) => [...previous, chat])
-    const resolvedInput: Submission = { ...input, ...selection, ...('text' in input ? referenceByChat.current.get(chat) : {}) }
+    const resolvedInput: Submission = { ...input, ...selection,
+      ...('text' in input ? referenceByChat.current.get(chat) : { profileId: selection.profileId ?? 'allgemein' }) }
     const encoded = JSON.stringify(resolvedInput)
     const existing = pending.current.get(chat)
     const key = existing?.encoded === encoded ? existing.key : crypto.randomUUID()

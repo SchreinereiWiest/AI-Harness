@@ -1,3 +1,4 @@
+import type { toolSchema } from '../../modules/agents/tool-catalog.js'
 import { z } from 'zod'
 import { decodeBody, RemoteFailure, runtimeId, type TargetClient } from './transport.js'
 
@@ -27,7 +28,7 @@ const capabilitiesSchema = z.object({
     effective_tools: z.array(z.string().regex(/^[a-z_]{1,48}$/)).max(8), autonomous_jobs: z.literal(false),
     run_timeout_seconds: z.number().int().min(30).max(900).optional(),
     max_output_tokens: z.number().int().min(64).max(8192).optional(),
-    profile_instructions: z.literal(true).optional(),
+    profile_instructions: z.literal(true).optional(), tool_manifest: z.literal(1).optional(),
   }).optional(),
 })
 
@@ -110,8 +111,8 @@ export function createHermes(client: Pick<TargetClient, 'hermes'>, url: string) 
       })).max(128) }), json(t.value))
       return { models: models.data.map((model) => model.id), capabilities, toolsets: toolsets.data }
     },
-    async submit(input: string, key: string, delegation: string, signal: AbortSignal, instructions?: string) {
-      const response = await client.hermes(url, 'submit', signal, decodeBody, { submit: { input, key, delegation, ...(instructions ? { instructions } : {}) } })
+    async submit(input: string, key: string, delegation: string, signal: AbortSignal, instructions?: string, manifest?: ReturnType<typeof toolSchema>[]) {
+      const response = await client.hermes(url, 'submit', signal, decodeBody, { submit: { input, key, delegation, ...(instructions ? { instructions } : {}), ...(manifest ? { manifest } : {}) } })
       if (response.status !== 202) return { status: response.status, runId: null, replayed: false }
       const result = checked(z.object({ run_id: id }), json(response.value))
       return { status: response.status, runId: result.run_id, replayed: response.replayed }

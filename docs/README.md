@@ -39,3 +39,5 @@ Der Browser spricht mit Harness über eine gemeinsame HTTPS-Origin. Der Worker s
 | Runtime und Modell | Bridge-Pin der installierten Node-Generation, UUID der neu registrierten Compute-Node, Modellname, Digest und gemessener VRAM |
 
 Die Beispieladressen und `.test`-Namen sind Platzhalter. Für ACME einen gültigen Standort-DNS-Namen verwenden. Credentials, CA-Dateien, private Schlüssel und unverschlüsselte Secret-Manifeste in der Secret-Verwaltung oder geschützten Verzeichnissen außerhalb der Checkouts ablegen.
+
+- [M5-Anwendungsintegration und Abnahmestand](m5-applications.md)

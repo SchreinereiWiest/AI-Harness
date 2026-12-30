@@ -55,3 +55,4 @@ class Binding:
         self.attempted_tools.add(call_id)
 
     attempted_tools: set[str] = field(default_factory=set)
+    manifest: dict | None = None

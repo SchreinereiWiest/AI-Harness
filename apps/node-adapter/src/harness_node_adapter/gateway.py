@@ -4,18 +4,49 @@ from urllib.parse import urlsplit
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, TCPConnector, web
 
-from .security import (MAX_REQUEST, MODEL_PATH, TOOL_PATH, PinnedResolver, Refusal,
+from .security import (APP_APPROVALS, APP_TOOLS, DEMO_TOOLS, MAX_REQUEST, MODEL_PATH, TOOL_PATH, PinnedResolver, Refusal,
                        canonical, read_bounded, single, strict_json, valid_id)
 from .run_context import Binding
 
 BINDING = web.AppKey("binding", Binding)
 
 
-def arguments(value):
-    if (not isinstance(value, dict) or set(value) != {"reference"} or
-            value["reference"] not in ("demo-a", "demo-b")):
+def arguments(value, name="demo_status"):
+    if not isinstance(value, dict) or len(canonical(value)) > 2048:
+        raise Refusal()
+    if name in DEMO_TOOLS:
+        if set(value) != {"reference"} or value["reference"] not in ("demo-a", "demo-b"):
+            raise Refusal()
+    elif name in APP_TOOLS:
+        def simple(item):
+            return ((isinstance(item, str) and len(item) <= 512) or type(item) in (int, float, bool) or
+                    (isinstance(item, list) and len(item) <= 12 and
+                     all(isinstance(part, str) and len(part) <= 200 for part in item)))
+        if len(value) > 8 or any(len(key) > 64 or not simple(item) for key, item in value.items()):
+            raise Refusal()
+    else:
         raise Refusal()
     return value
+
+
+def validate_manifest(raw, allowed):
+    if (not isinstance(raw, dict) or set(raw) != {"version", "tools"} or type(raw["version"]) is not int or
+            raw["version"] != 1 or not isinstance(raw["tools"], list) or len(raw["tools"]) > len(allowed) or
+            len(canonical(raw)) > 12288):
+        raise Refusal(400, "manifest_invalid")
+    tools = {}
+    for value in raw["tools"]:
+        if not isinstance(value, dict) or set(value) != {"type", "function"} or value["type"] != "function":
+            raise Refusal(400, "manifest_invalid")
+        spec = value["function"]
+        if (not isinstance(spec, dict) or set(spec) != {"name", "description", "parameters"} or
+                not isinstance(spec["name"], str) or spec["name"] not in allowed or spec["name"] in tools or
+                not isinstance(spec["description"], str) or len(spec["description"]) > 300 or
+                not isinstance(spec["parameters"], dict) or spec["parameters"].get("type") != "object" or
+                spec["parameters"].get("additionalProperties") is not False):
+            raise Refusal(400, "manifest_invalid")
+        tools[spec["name"]] = spec
+    return tools
 
 
 def offered(call, allowed):
@@ -27,10 +58,11 @@ def offered(call, allowed):
         raise Refusal()
     if not isinstance(fn["arguments"], str) or len(fn["arguments"]) > 2048:
         raise Refusal()
-    return call["id"], fn["name"], arguments(strict_json(fn["arguments"]))
+    return call["id"], fn["name"], arguments(strict_json(fn["arguments"]), fn["name"])
 
 
-def chat_payload(data, settings):
+def chat_payload(data, settings, manifest=None):
+    allowed = settings.tools if manifest is None else manifest
     supported = {"model", "messages", "stream", "stream_options", "max_tokens", "max_completion_tokens",
                  "tools", "tool_choice", "reasoning_effort"}
     if not isinstance(data, dict) or set(data) - supported or data.get("model") != settings.alias:
@@ -59,7 +91,7 @@ def chat_payload(data, settings):
     if data.get("tool_choice", "auto") not in ("auto", "none"):
         raise Refusal()
     specs = data.get("tools", [])
-    if not isinstance(specs, list) or len(specs) > len(settings.tools):
+    if not isinstance(specs, list) or len(specs) > len(allowed):
         raise Refusal()
     names = set()
     for entry in specs:
@@ -67,10 +99,10 @@ def chat_payload(data, settings):
             raise Refusal()
         fn = entry["function"]
         if (not isinstance(fn, dict) or set(fn) - {"name", "description", "parameters"} or
-                fn.get("name") not in settings.tools or fn["name"] in names):
+                fn.get("name") not in allowed or fn["name"] in names):
             raise Refusal()
         # The Harness sends its own registered schemas to M2.
-        if fn.get("parameters") != tool_parameters():
+        if fn.get("parameters") != (tool_parameters() if manifest is None else manifest[fn["name"]]["parameters"]):
             raise Refusal()
         names.add(fn["name"])
     for message in messages:
@@ -84,15 +116,15 @@ def chat_payload(data, settings):
         if content is not None and (not isinstance(content, str) or len(content.encode("utf-8")) > 49152):
             raise Refusal()
         if "tool_calls" in message:
-            if role != "assistant" or not settings.tools or not isinstance(message["tool_calls"], list) or not 1 <= len(message["tool_calls"]) <= 4:
+            if role != "assistant" or not allowed or not isinstance(message["tool_calls"], list) or not 1 <= len(message["tool_calls"]) <= 4:
                 raise Refusal()
             for call in message["tool_calls"]:
-                offered(call, settings.tools)
+                offered(call, allowed)
         if role == "tool":
-            if not settings.tools or not valid_id(message.get("tool_call_id")):
+            if not allowed or not valid_id(message.get("tool_call_id")):
                 raise Refusal()
             # Hermes tool messages include the name; the Harness derives it from the stored step.
-            if "name" in message and message.pop("name") not in settings.tools:
+            if "name" in message and message.pop("name") not in allowed:
                 raise Refusal()
         elif "name" in message or "tool_call_id" in message:
             raise Refusal()
@@ -144,6 +176,12 @@ def clean_completion(value, binding, ordinal, enabled):
 
 
 def sanitize_tool_reply(value, name, args):
+    if name in APP_TOOLS:
+        if (not isinstance(value, dict) or type(value.get("synthetic")) is not bool or
+                not isinstance(value.get("retrievedAt"), str) or len(canonical(value)) > 16384 or
+                (name in {"design_import_review", "home_light_draft"} and not value["synthetic"])):
+            raise Refusal(502, "tool_response_invalid")
+        return value
     allowed = {"offen", "fertig"} if name == "demo_status" else {"entwurf", "abgelehnt"}
     if (not isinstance(value, dict) or set(value) != {"reference", "status", "synthetic"} or
             value["reference"] != args["reference"] or value["status"] not in allowed or value["synthetic"] is not True):
@@ -194,7 +232,7 @@ class ModelGateway:
 
     async def chat(self, request):
         binding = request.app[BINDING]
-        data = chat_payload(strict_json(await request.read()), self.settings)
+        data = chat_payload(strict_json(await request.read()), self.settings, binding.manifest)
         if binding.model_active:
             raise Refusal(429, "model_busy")
         ordinal, key = binding.model_key(data)
@@ -251,16 +289,16 @@ class ModelGateway:
         binding = request.app[BINDING]
         name = request.match_info["name"]
         call_id = single(request.headers, "Idempotency-Key")
-        if name not in self.settings.tools or not valid_id(call_id):
+        if name not in (self.settings.tools if binding.manifest is None else binding.manifest) or not valid_id(call_id):
             raise Refusal(403, "tool_not_offered")
-        args = arguments(strict_json(await request.read()))
+        args = arguments(strict_json(await request.read()), name)
         backoff = 0.25
         while True:
             binding.check_tool(call_id, name, args)
             async with self.request(binding, TOOL_PATH + name, call_id, args) as response:
                 if response.status == 200 and response.content_type == "application/json":
                     return web.json_response(sanitize_tool_reply(strict_json(await read_bounded(response.content)), name, args))
-                if response.status != 202 or name != "demo_draft":
+                if response.status != 202 or name not in APP_APPROVALS | {"demo_draft"}:
                     raise Refusal(response.status if response.status in (403, 409, 429) else 502, "tool_refused")
                 await read_bounded(response.content, 4096)
             if request.transport is None or request.transport.is_closing():

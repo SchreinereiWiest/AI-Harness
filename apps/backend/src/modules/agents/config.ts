@@ -1,5 +1,7 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import { z } from 'zod'
+import { toolNames, toolSchema } from './tool-catalog.js'
+import { isAppOperation } from '../integrations/catalog.js'
 import type { TargetPolicy } from '../../adapters/compute/policy.js'
 
 const runtimeSchema = z.strictObject({
@@ -16,7 +18,7 @@ const runtimeSchema = z.strictObject({
   callbackMs: z.number().int().min(10000).max(895000).optional(),
   modelCalls: z.number().int().min(1).max(12).default(6),
   toolCalls: z.number().int().min(0).max(8).default(0),
-  tools: z.array(z.enum(['demo_status', 'demo_draft'])).max(2).default([]),
+  tools: z.array(z.enum(toolNames)).max(8).default([]),
   thinking: z.boolean().default(false),
 }).refine((value) => value.output < value.context && (!value.totalOutput || value.totalOutput >= value.output) && (!value.callbackMs || value.callbackMs <= value.timeoutMs - 5000) &&
   new Set(value.tools).size === value.tools.length &&
@@ -32,9 +34,11 @@ export function readAgentsConfig(policy: TargetPolicy, env: NodeJS.ProcessEnv = 
     if (!target || !gatewayToken || !signingKey || !/^[a-f0-9]{64}$/.test(gatewayToken) ||
         !/^[a-f0-9]{64}$/.test(signingKey) || signingKey === gatewayToken ||
         target.token === gatewayToken || target.token === signingKey) throw new Error()
-    const signature = createHash('sha256').update(JSON.stringify(profile)).digest('hex')
+    const manifest = profile.tools.some(isAppOperation)
+      ? createHash('sha256').update(JSON.stringify(profile.tools.map(toolSchema))).digest('hex') : undefined
+    const signature = createHash('sha256').update(JSON.stringify(manifest ? { ...profile, manifest } : profile)).digest('hex')
     return { ...profile, totalOutput: profile.totalOutput ?? profile.output * profile.modelCalls, callbackMs: profile.callbackMs ?? Math.min(150000, profile.timeoutMs - 5000),
-      gatewayToken, signingKey, signature }
+      gatewayToken, signingKey, signature, manifest }
   } catch {
     // Private URLs und Zugangsdaten bleiben im Prozess.
     throw new Error('Invalid or missing configuration: AGENT_RUNTIME, AGENT_GATEWAY_TOKEN, AGENT_DELEGATION_KEY')

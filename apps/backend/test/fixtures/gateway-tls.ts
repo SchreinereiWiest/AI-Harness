@@ -25,16 +25,18 @@ export async function tlsFixture(t: TestContext) {
   const issuer = await readFile(join(dir, 'issuer.pem'))
   const ca = await readFile(join(dir, 'root.pem'))
 
-  await writeFile(join(dir, 'leaf.ext'), 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n' +
-    'subjectAltName=DNS:' + callbackHost + '\n')
+  const leafExtensions = (purpose: 'serverAuth' | 'clientAuth') =>
+    'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=' + purpose + '\n' +
+    'subjectAltName=DNS:' + callbackHost + '\n'
   let number = 1
-  async function issue(days = 2) {
+  async function issue(days = 2, purpose: 'serverAuth' | 'clientAuth' = 'serverAuth') {
     const serial = ++number
     const name = `server-${serial}`
     open('req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-noenc',
       '-subj', '/CN=' + callbackHost, '-out', name + '.csr', '-keyout', name + '.key')
+    await writeFile(join(dir, name + '.ext'), leafExtensions(purpose))
     open('x509', '-req', '-in', name + '.csr', '-CA', 'issuer.pem', '-CAkey', 'issuer.key', '-set_serial', String(serial),
-      '-extfile', 'leaf.ext', '-days', String(days), '-out', name + '.pem')
+      '-extfile', name + '.ext', '-days', String(days), '-out', name + '.pem')
     const leaf = await readFile(join(dir, name + '.pem'))
     const key = await readFile(join(dir, name + '.key'))
     return { leaf, cert: Buffer.concat([leaf, issuer]), key, fingerprint: new X509Certificate(leaf).fingerprint256 }
@@ -57,7 +59,7 @@ export async function tlsFixture(t: TestContext) {
   return { ca, certFile, keyFile, issue, publish }
 }
 
-type Request = RequestOptions & { body?: string }
+type Request = RequestOptions & { body?: string | Buffer }
 export function tlsRequest(port: number, path: string, ca: Buffer, options: Request = {}) {
   const { body, ...wire } = options
   return new Promise<{ response: Response; fingerprint?: string }>((resolve, reject) => {

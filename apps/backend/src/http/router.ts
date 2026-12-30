@@ -20,6 +20,7 @@ import { createNoticesRouter } from '../modules/assistant/notices.js'
 import { createVoiceRouter } from '../modules/assistant/voice.js'
 import { createArtifactsRouter } from '../modules/assistant/artifacts.js'
 import { createProfilesRouter } from '../modules/assistant/profiles.js'
+import { createIntegrationsRouter } from '../modules/integrations/router.js'
 import { readInferenceConfig } from '../modules/inference/validation.js'
 
 export function createApiRouter(
@@ -56,6 +57,7 @@ export function createApiRouter(
   router.use('/auth', auth.router)
   // requireSession lädt den Benutzer. Danach prüft requireRole die Rolle aus der Datenbank.
   router.get('/admin/access', auth.requireSession, auth.requireRole('ADMIN'), auth.sendSession)
+  router.use('/integrations', createIntegrationsRouter(db, auth, agents))
   router.use('/compute', createComputeRouter(compute.registry, compute.monitor, auth))
   router.use('/inference', createInferenceRouter(db, compute, auth, isShuttingDown, config.APP_ORIGIN))
   router.use('/models', createModelsRouter(compute.registry, compute.monitor, auth))

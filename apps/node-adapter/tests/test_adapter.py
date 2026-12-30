@@ -16,7 +16,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from harness_node_adapter import BRIDGE_PIN
 from harness_node_adapter.adapter import Ledger, RunAdapter
-from harness_node_adapter.gateway import ModelGateway, chat_payload, clean_completion, tool_parameters
+from harness_node_adapter.gateway import ModelGateway, chat_payload, clean_completion, tool_parameters, validate_manifest
 from harness_node_adapter.run_context import Binding
 from harness_node_adapter.runtime import SandboxedRuntime
 from harness_node_adapter.security import Refusal, Settings, strict_json
@@ -107,6 +107,24 @@ class WireTests(unittest.TestCase):
                     load(gateway_ip=gateway_ip)
             with self.assertRaises(ValueError):
                 load(gateway_url="https://192.0.2.10:18443")
+
+    def test_run_manifest_rejects_an_unbound_application_tool(self):
+        specification = {"name": "home_state", "description": "Fixture state", "parameters": {
+            "type": "object", "properties": {"entity": {"type": "string"}},
+            "required": ["entity"], "additionalProperties": False,
+        }}
+        raw = {"version": 1, "tools": [{"type": "function", "function": specification}]}
+        config = settings(Path("."), ("home_state", "demo_status"))
+        manifest = validate_manifest(raw, config.tools)
+        request = {"model": config.alias, "messages": [{"role": "user", "content": "Fixture"}],
+                   "tools": raw["tools"], "max_tokens": 64}
+        self.assertEqual(chat_payload(request, config, manifest), request)
+        with self.assertRaises(Refusal):
+            chat_payload(request, config, {})
+        with self.assertRaises(Refusal):
+            validate_manifest(raw, ("demo_status",))
+        with self.assertRaises(Refusal):
+            validate_manifest({"version": 2, "tools": raw["tools"]}, config.tools)
 
     def test_strict_request_and_scope(self):
         with tempfile.TemporaryDirectory() as path:
@@ -282,10 +300,26 @@ class AdapterTests(unittest.IsolatedAsyncioTestCase):
 @unittest.skipUnless(os.environ.get("HARNESS_TEST_CLOSURE"), "requires pinned Nix closure and Bubblewrap")
 class PinnedHermesTests(unittest.IsolatedAsyncioTestCase):
     async def test_native_run_and_tools_through_tls_harness(self):
-        only_text = os.environ.get("HARNESS_TEST_TEXT_ONLY") == "1"
+        await self.run_native_fixture()
+
+    async def test_native_application_subset_through_tls_harness(self):
+        await self.run_native_fixture(application=True)
+
+    async def run_native_fixture(self, application=False):
+        only_text = not application and os.environ.get("HARNESS_TEST_TEXT_ONLY") == "1"
         with tempfile.TemporaryDirectory(prefix="hat-") as path:
             root = Path(path)
-            cfg = settings(root, () if only_text else ("demo_status", "demo_draft"))
+            configured = () if only_text else ("home_state", "demo_status") if application else ("demo_status", "demo_draft")
+            allowed = ("home_state",) if application else configured
+            cfg = settings(root, configured)
+            tool_args = {"entity": "sensor.fixture"} if application else {"reference": "demo-b"}
+            manifest = {"version": 1, "tools": [{"type": "function", "function": {
+                "name": "home_state", "description": "Fixture state", "parameters": {
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "type": "object", "properties": {"entity": {"type": "string", "maxLength": 100}},
+                    "required": ["entity"], "additionalProperties": False,
+                },
+            }}]}
             cert = root / "ca.pem"
             key = root / "key.pem"
             await asyncio.to_thread(subprocess.run, [
@@ -315,11 +349,11 @@ class PinnedHermesTests(unittest.IsolatedAsyncioTestCase):
                 seen_models.append(data)
                 answer = "Synthetische Antwort"
                 tool_calls = []
-                if not only_text and len(seen_models) <= len(cfg.tools):
-                    self.assertEqual({tool["function"]["name"] for tool in data["tools"]}, set(cfg.tools))
+                if not only_text and len(seen_models) <= len(allowed):
+                    self.assertEqual({tool["function"]["name"] for tool in data["tools"]}, set(allowed))
                     tool_calls = [{"id": name, "type": "function",
-                                   "function": {"name": name, "arguments": '{"reference":"demo-b"}'}}
-                                  for name in cfg.tools[len(seen_models) - 1:len(seen_models)]]
+                                   "function": {"name": name, "arguments": json.dumps(tool_args)}}
+                                  for name in allowed[len(seen_models) - 1:len(seen_models)]]
                 finish = "tool_calls" if tool_calls else "stop"
                 completion = {"id": "chatcmpl-fixture", "created": 1, "model": cfg.alias}
                 if data.get("stream"):
@@ -341,10 +375,13 @@ class PinnedHermesTests(unittest.IsolatedAsyncioTestCase):
 
             async def tool(request):
                 name = request.match_info["name"]
-                self.assertIn(name, cfg.tools)
+                self.assertIn(name, allowed)
                 self.assertEqual(request.headers["Idempotency-Key"], name)
-                self.assertEqual(await request.json(), {"reference": "demo-b"})
+                self.assertEqual(await request.json(), tool_args)
                 seen_tools.append(name)
+                if application:
+                    return web.json_response({"synthetic": True, "retrievedAt": "2026-01-03T08:00:00Z",
+                                              "entity": "sensor.fixture", "value": 42})
                 if name == "demo_draft" and seen_tools.count(name) == 1:
                     return web.json_response({"state": "PENDING"}, status=202)
                 return web.json_response({"reference": "demo-b", "status": "fertig" if name == "demo_status" else "entwurf",
@@ -367,7 +404,10 @@ class PinnedHermesTests(unittest.IsolatedAsyncioTestCase):
                                "X-Harness-Delegation": PROOF}
                     discovery = await client.get("/v1/capabilities", headers=headers)
                     self.assertEqual((await discovery.json())["harness_bridge"]["pin"], BRIDGE_PIN)
-                    response = await client.post("/v1/runs", json={"input": "Synthetische Testanfrage", "instructions": profile_instruction}, headers=headers)
+                    body = {"input": "Synthetische Testanfrage", "instructions": profile_instruction}
+                    if application:
+                        body["tool_manifest"] = manifest
+                    response = await client.post("/v1/runs", json=body, headers=headers)
                     result = await response.json()
                     self.assertEqual(response.status, 202, result)
                     async with asyncio.timeout(30):
@@ -378,4 +418,5 @@ class PinnedHermesTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(result["output"], "Synthetische Antwort")
                     self.assertGreaterEqual(len(seen_models), 1)
                     if not only_text:
-                        self.assertEqual(sorted(seen_tools), ["demo_draft", "demo_draft", "demo_status"])
+                        expected = ["home_state"] if application else ["demo_draft", "demo_draft", "demo_status"]
+                        self.assertEqual(sorted(seen_tools), expected)

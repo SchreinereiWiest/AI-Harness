@@ -1,6 +1,7 @@
+import type { ArtifactInputRef } from './results.js'
 import type { GpuReading } from './compute.js'
 
-export type JobKind = 'CHAT' | 'EMBED'
+export type JobKind = 'CHAT' | 'EMBED' | 'VISION' | 'RENDER' | 'MULTIMODAL_EMBED'
 export type JobStatus = 'QUEUED' | 'WAITING_RESOURCES' | 'RUNNING' | 'CANCEL_REQUESTED' |
   'SUCCEEDED' | 'FAILED' | 'CANCELLED' | 'INTERRUPTED'
 
@@ -18,6 +19,7 @@ export interface ModelPolicy {
   thinking?: boolean
   agent?: boolean
   agentTools?: boolean
+  vision?: 'ollama-vision-v1'
 }
 
 export interface NodeInferencePolicy {
@@ -50,13 +52,18 @@ export type ChatMessage = { role: 'system' | 'user' | 'assistant'; content: stri
 export type InferenceRequest = JobSelection & (
   | { kind: 'CHAT'; messages: ChatMessage[]; outputTokens: number; temperature?: number; thinking?: boolean }
   | { kind: 'EMBED'; input: string[] }
+  | { kind: 'MULTIMODAL_EMBED'; contract: 'local-multimodal-embedding-v1'; space: string; preprocessing: string;
+    value: { modality: 'image'; image: ArtifactInputRef } | { modality: 'text'; text: string } }
+  | { kind: 'RENDER'; contract: 'comfy-text-to-image-v1'; turnId: string; prompt: string; seed: number;
+    size: '512x512' | '512x768' | '768x512'; steps: number }
+  | { kind: 'VISION'; contract: 'ollama-vision-v1'; image: ArtifactInputRef; outputTokens: number }
 )
 
-export type AgentToolCall = { id: string; name: string; arguments: Record<string, string> }
+export type AgentToolCall = { id: string; name: string; arguments: Record<string, string | number | boolean | string[]> }
 export type AgentMessage = ChatMessage | { role: 'assistant'; content: string; calls: AgentToolCall[] } |
   { role: 'tool'; content: string; callId: string; name: string }
 export type AgentModelRequest = JobSelection & {
-  kind: 'CHAT'; agent: true; messages: AgentMessage[]; outputTokens: number; thinking: boolean; tools: string[]
+  kind: 'CHAT'; agent: true; messages: AgentMessage[]; outputTokens: number; thinking: boolean; tools: string[]; localOnly?: true
 }
 export type ScheduledInference = InferenceRequest | AgentModelRequest
 

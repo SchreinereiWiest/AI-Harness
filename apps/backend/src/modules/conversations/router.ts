@@ -35,7 +35,7 @@ export function createConversationsRouter(db: Database, auth: ReturnType<typeof 
       next(new ApiError(403, 'ORIGIN_FORBIDDEN', 'Request origin is not allowed.'))
     } else next()
   }, auth.requireSession, writeLimit, json({ limit: '40kb' }))
-  router.get('/options', async (_req, res) => { res.json(await store.options()) })
+  router.get('/options', async (_req, res) => { res.json(await store.options(res.locals.user!.id)) })
   router.get('/capabilities', async (_req, res) => { res.json(await store.capabilities()) })
   router.get('/', async (req, res) => {
     const { q, archived, cursor } = parse(list, req.query)

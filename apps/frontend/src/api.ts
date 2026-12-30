@@ -1,5 +1,5 @@
 import type {
-  ApiErrorResponse, ComputeNodeStatus, HealthResponse, LoginInput, NodeConfiguration, NodeInput,
+  ApiErrorResponse, ApplicationIntegrations, ApplicationIntegration, ApplicationIntegrationInput, ComputeNodeStatus, HealthResponse, LoginInput, NodeConfiguration, NodeInput,
   NodeModels, ReadinessResponse, SessionResponse, InferenceOption, InferenceOverview, InferenceRequest, JobView, JobResult,
   AgentDefinitionView, AgentRunView, AgentSessionView, ChatCapability, ChatMode, ChatTurn, ConversationSnapshot,
   ConversationSummary, Page, TaskCounts, TaskDetail, TaskScope, TaskSummary,
@@ -62,6 +62,11 @@ function payload(method: 'POST' | 'PUT' | 'PATCH', input: object, key?: string):
 const chat = (id: string) => `/conversations/${encodeURIComponent(id)}`
 
 export const api = {
+  applicationIntegrations: (signal: AbortSignal) => request<ApplicationIntegrations>('/integrations', { signal }),
+  applicationFeatures: (signal: AbortSignal) => request<{ type: string; profile: string; tools: string[] }[]>('/integrations/features', { signal }),
+  saveApplication: (id: string, value: ApplicationIntegrationInput) =>
+    request<ApplicationIntegration>('/integrations/' + encodeURIComponent(id), payload('PUT', value)),
+  testApplication: (id: string) => request<{ status: string }>('/integrations/' + encodeURIComponent(id) + '/test', { method: 'POST' }),
   assistantOptions: (signal: AbortSignal) => request<AssistantOptions>('/conversations/options', { signal }),
   profiles: (signal: AbortSignal) => request<AssistantProfile[]>('/profiles', { signal }),
   profileRevisions: (id: string, signal?: AbortSignal) => request<{ version: number; settings: Omit<AssistantProfile, 'id' | 'version' | 'enabled'> }[]>(
@@ -70,6 +75,12 @@ export const api = {
   saveProfile: ({ id, ...value }: AssistantProfile) => request<AssistantProfile>('/profiles/' + encodeURIComponent(id), payload('PUT', value)),
   results: (turn: string, signal?: AbortSignal) => request<{ id: string; title: string; kind: string; version: number }[]>(
     '/results/turns/' + encodeURIComponent(turn), { signal }),
+  resultFileCapabilities: (signal: AbortSignal) => request<{ png: boolean }>('/results/file-capabilities', { signal }),
+  renderOptions: (signal: AbortSignal) => request<InferenceRequest['model'][]>('/inference/render/options', { signal }),
+  resultFile: (id: string) => '/api/results/files/' + encodeURIComponent(id),
+  uploadResultFile: (turn: string, id: string, title: string, hash: string, file: File) =>
+    request<Artifact>('/results/turns/' + encodeURIComponent(turn) + '/files/' + encodeURIComponent(id) + '?' + new URLSearchParams({ title }),
+      { method: 'POST', headers: { 'Content-Type': 'image/png', 'X-Content-Sha256': hash }, body: file }),
   result: (id: string, signal?: AbortSignal, version?: number) => request<Artifact>(
     '/results/' + encodeURIComponent(id) + (version ? '?version=' + version : ''), { signal }),
   createResult: (turn: string, result: { id: string; title: string; content: ArtifactContent }) =>

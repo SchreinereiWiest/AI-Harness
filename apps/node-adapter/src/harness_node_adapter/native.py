@@ -40,7 +40,7 @@ async def relay(reader, writer, connect):
             peer.close()
 
 
-def register_tools(allowed, timeout):
+def register_tools(allowed, timeout, manifest=None):
     from approval.context import current_tool_call_id
     from tools.registry import registry
     for name in allowed:
@@ -53,12 +53,12 @@ def register_tools(allowed, timeout):
                 return '{"error":"tool_context_missing"}'
             connection = http.client.HTTPConnection("127.0.0.1", MODEL_PORT, timeout=timeout)
             try:
-                connection.request("POST", "/tools/" + _tool, body=canonical(arguments(args)),
+                connection.request("POST", "/tools/" + _tool, body=canonical(arguments(args, _tool)),
                                    headers={"Idempotency-Key": call_id, "Content-Type": "application/json"})
                 result = connection.getresponse()
                 if result.status == 200:
-                    payload = result.read(4097)
-                    if len(payload) <= 4096:
+                    payload = result.read(16385)
+                    if len(payload) <= 16384:
                         return json.dumps({"untrusted_data": json.loads(payload)}, ensure_ascii=False)
             except (OSError, ValueError):
                 pass
@@ -67,12 +67,14 @@ def register_tools(allowed, timeout):
             return '{"error":"harness_tool_unavailable"}'
 
         registry.register(name=name, toolset="harness_synthetic", handler=handler, strict_args=True,
-                          schema={"name": name, "description": "Synthetische Harness-Demodaten.",
-                                  "parameters": tool_parameters()}, execution_timeout=timeout)
+                          schema=manifest[name] if manifest is not None else {
+                              "name": name, "description": "Synthetische Harness-Demodaten.",
+                              "parameters": tool_parameters(),
+                          }, execution_timeout=timeout)
 
 
 async def main():
-    settings = json.loads(sys.stdin.buffer.readline(4096))
+    settings = json.loads(sys.stdin.buffer.readline(32768))
     for name in ("user", "pid", "mnt", "net"):
         if os.stat(f"/proc/self/ns/{name}").st_ino == settings["parent_namespaces"][name]:
             raise RuntimeError("shared namespace")
@@ -118,7 +120,7 @@ async def main():
     from gateway.config import PlatformConfig
     from gateway.platforms.api_server import APIServerAdapter
 
-    register_tools(enabled, settings["timeout"])
+    register_tools(enabled, settings["timeout"], settings.get("manifest"))
 
     class IsolatedAPI(APIServerAdapter):
         def _create_agent(self, *args, **kwargs):

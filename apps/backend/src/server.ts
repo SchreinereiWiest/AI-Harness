@@ -65,6 +65,10 @@ async function start() {
     log('error', 'server_listener_failed', { listener: 'api' })
     stop(1)
   })
+  listeners.appCompute?.on('error', () => {
+    log('error', 'server_listener_failed', { listener: 'app_compute' })
+    stop(1)
+  })
   listeners.gateway?.on('error', () => {
     log('error', 'server_listener_failed', { listener: 'agent_gateway' })
     stop(1)

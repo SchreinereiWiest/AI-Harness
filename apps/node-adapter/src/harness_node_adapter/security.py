@@ -16,7 +16,13 @@ MAX_REQUEST = 128 * 1024
 MAX_REPLY = 512 * 1024
 MODEL_PATH = "/api/agent-gateway/v1/chat/completions"
 TOOL_PATH = "/api/agent-gateway/tools/"
-TOOLS = frozenset({"demo_status", "demo_draft"})
+DEMO_TOOLS = frozenset({"demo_status", "demo_draft"})
+APP_TOOLS = frozenset({"cp_daily_briefing", "cp_project_status", "cp_customer_search", "cp_own_tasks", "cp_team_tasks",
+                       "cp_own_calendar", "cp_company_calendar", "cp_projects", "cp_customer_draft", "cp_project_draft", "cp_task_draft", "cp_measurement_draft", "cp_project_commit",
+                       "design_search", "design_tags", "design_image", "design_similar", "design_briefing",
+                       "design_import_prepare", "design_import_review", "home_state", "home_forecast", "home_light_draft", "home_light_set"})
+TOOLS = DEMO_TOOLS | APP_TOOLS
+APP_APPROVALS = frozenset({"cp_customer_draft", "cp_project_draft", "cp_task_draft", "cp_measurement_draft", "cp_project_commit", "design_import_review", "home_light_draft", "home_light_set"})
 TERMINAL = frozenset({"completed", "failed", "cancelled", "interrupted", "unknown"})
 ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 ALIAS = re.compile(r"[A-Za-z0-9_.:-]{1,128}")

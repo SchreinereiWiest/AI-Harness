@@ -1,3 +1,4 @@
+import { privateAddress } from '../../modules/integrations/deployment.js'
 import { Resolver } from 'node:dns/promises'
 import { request as httpRequest, type IncomingMessage } from 'node:http'
 import { request as httpsRequest } from 'node:https'
@@ -61,7 +62,7 @@ type BodyReader<T> = (body: AsyncIterable<Buffer>) => Promise<T>
 type RequestBudget = { total: number; connect?: number; idle?: number; header?: number }
 export const runtimeId = /^[A-Za-z0-9_-]{1,128}$/
 type HermesOperation = 'models' | 'capabilities' | 'toolsets' | 'submit' | 'status' | 'events' | 'stop' | 'cancel'
-type ExchangeOptions = { statuses: number[]; bridge?: boolean; contentType?: string; headers?: Record<string, string>; sse?: boolean }
+type ExchangeOptions = { statuses: number[]; bridge?: boolean; contentType?: string; headers?: Record<string, string>; sse?: boolean; localOnly?: boolean }
 
 export function createTargetClient(policy: TargetPolicy, timeoutMs: number, resolve: ResolveTarget = resolveTarget) {
   async function exchange<T>(
@@ -70,7 +71,7 @@ export function createTargetClient(policy: TargetPolicy, timeoutMs: number, reso
     options: ExchangeOptions = { statuses: [200] },
   ) {
     const target = policy.ruleFor(service, baseUrl)
-    if (!target || ((service === 'inference' || service === 'hermes' || service === 'speech') && (target.url.protocol !== 'https:' || !target.token))) {
+    if (!target || ((service === 'inference' || service === 'hermes' || service === 'speech' || service === 'comfy' || service === 'multimodal') && (target.url.protocol !== 'https:' || !target.token))) {
       throw new RemoteFailure('blocked')
     }
 
@@ -83,7 +84,7 @@ export function createTargetClient(policy: TargetPolicy, timeoutMs: number, reso
       const addresses = isIP(target.hostname) ? [target.hostname] : await resolve(target.hostname, signal)
       signal.throwIfAborted()
       if (addresses.length === 0) throw new RemoteFailure('unreachable')
-      if (!addresses.every((address) => policy.permitsAddress(address, target.addresses))) {
+      if (!addresses.every((address) => policy.permitsAddress(address, target.addresses) && (!options.localOnly || privateAddress(address)))) {
         throw new RemoteFailure('blocked')
       }
 
@@ -158,17 +159,50 @@ export function createTargetClient(policy: TargetPolicy, timeoutMs: number, reso
   }
 
   return {
+    async multimodal<T>(baseUrl: string, value: object, signal: AbortSignal, consume: BodyReader<T>, dispatched: () => void) {
+      const body = JSON.stringify(value)
+      if (Buffer.byteLength(body) > 6 * 1024 * 1024) throw new RemoteFailure('blocked')
+      return (await exchange('multimodal', baseUrl, '/v1/embeddings', signal,
+        { total: 120000, connect: 2000, header: 110000, idle: 5000 }, 65536, consume, body, dispatched,
+        { statuses: [200], localOnly: true, contentType: 'application/json' })).value
+    },
+    comfy<T>(baseUrl: string, operation:
+      { name: 'health' } | { name: 'submit'; prompt: Record<string, unknown> } |
+      { name: 'history'; id: string } | { name: 'image'; filename: string; id: string },
+      signal: AbortSignal, consume: BodyReader<T>) {
+      const identifier = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
+      if ('id' in operation && !identifier.test(operation.id)) throw new RemoteFailure('blocked')
+      let path = '/system_stats'
+      let body: string | undefined
+      if (operation.name === 'submit') {
+        body = JSON.stringify(operation.prompt)
+        if (Buffer.byteLength(body) > 16384) throw new RemoteFailure('blocked')
+        path = '/prompt'
+      } else if (operation.name === 'history') path = '/history/' + operation.id
+      else if (operation.name === 'image') {
+        const prefix = 'harness_' + operation.id.replaceAll('-', '') + '_'
+        if (!operation.filename.startsWith(prefix) || !/^\d{5,9}_\.png$/.test(operation.filename.slice(prefix.length))) {
+          throw new RemoteFailure('blocked')
+        }
+        path = '/view?' + new URLSearchParams({ filename: operation.filename, type: 'output' })
+      }
+      const image = operation.name === 'image'
+      return exchange('comfy', baseUrl, path, signal, { total: 5000, connect: 1800, idle: 3000 },
+        image ? 4 * limitBytes : limitBytes, consume, body, undefined,
+        { statuses: [200], localOnly: true, contentType: image ? 'image/png' : 'application/json',
+          headers: image ? { Accept: 'image/png' } : undefined })
+    },
     async read(baseUrl: string, operation: ReadOperation, parent: AbortSignal) {
       return (await exchange(operation === 'metrics' ? 'telemetry' : 'ollama', baseUrl, operations[operation], parent,
         { total: timeoutMs }, limitBytes, decodeBody)).value
     },
     async infer<T>(
       baseUrl: string, operation: InferenceOperation, payload: object, signal: AbortSignal,
-      budget: RequestBudget, consume: BodyReader<T>, dispatched: () => void,
+      budget: RequestBudget, consume: BodyReader<T>, dispatched: () => void, localOnly = false,
     ) {
       if ('keep_alive' in payload && !policy.ruleFor('inference', baseUrl)?.residency) throw new RemoteFailure('blocked')
       return (await exchange('inference', baseUrl, operations[operation], signal, budget, 4 * limitBytes,
-        consume, JSON.stringify(payload), dispatched)).value
+        consume, JSON.stringify(payload), dispatched, { statuses: [200], localOnly })).value
     },
     speech<T>(baseUrl: string, operation: 'health' | 'capabilities' | 'stt' | 'tts', signal: AbortSignal,
       budget: number, consume: BodyReader<T>, body?: Buffer | string) {
@@ -177,7 +211,7 @@ export function createTargetClient(policy: TargetPolicy, timeoutMs: number, reso
           headers: operation === 'stt' ? { 'Content-Type': 'audio/wav' } : operation === 'tts' ? { Accept: 'audio/wav' } : undefined })
     },
     hermes<T>(baseUrl: string, operation: HermesOperation, signal: AbortSignal, consume: BodyReader<T>,
-      options: { id?: string; cursor?: string; submit?: { input: string; key: string; delegation: string; instructions?: string } } = {},
+      options: { id?: string; cursor?: string; submit?: { input: string; key: string; delegation: string; instructions?: string; manifest?: object[] } } = {},
     ) {
       let path: string
       let body: string | undefined
@@ -194,9 +228,11 @@ export function createTargetClient(policy: TargetPolicy, timeoutMs: number, reso
             throw new RemoteFailure('blocked')
           }
           path = '/v1/runs'
-          const { input, instructions } = options.submit
+          const { input, instructions, manifest } = options.submit
           if (instructions && (instructions.length > 4096 || Buffer.byteLength(instructions) > 8192)) throw new RemoteFailure('blocked')
-          body = JSON.stringify({ input, ...(instructions ? { instructions } : {}) })
+          if (manifest && (manifest.length > 8 || Buffer.byteLength(JSON.stringify(manifest)) > 12288)) throw new RemoteFailure('blocked')
+          body = JSON.stringify({ input, ...(instructions ? { instructions } : {}),
+            ...(manifest ? { tool_manifest: { version: 1, tools: manifest } } : {}) })
           headers['Idempotency-Key'] = options.submit.key
           headers['X-Harness-Delegation'] = options.submit.delegation
           statuses = [202, 409, 429]

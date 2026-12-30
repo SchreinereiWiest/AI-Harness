@@ -1,3 +1,4 @@
+import { ApplicationFeatures, Applications } from '../components/Applications'
 import { Plus, RefreshCw } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
@@ -138,6 +139,8 @@ function AdminIntegrations() {
           <Plus size={16} aria-hidden /> Node hinzufügen
         </button>
       </div>
+      <Applications />
+      <h2>Compute</h2>
       <AgentRuntime configure />
       {speech?.admin && <section className="panel node-panel">
         <h2>Speech Bridge</h2>
@@ -214,7 +217,8 @@ export function Integrations() {
   return (
     <>
       <div className="page-heading"><h1>Integrationen</h1></div>
-      <EmptyState title="Administratorzugriff erforderlich">
+      <ApplicationFeatures />
+      <EmptyState title="Compute-Verwaltung">
         Betriebsdaten findest du unter <Link className="text-link" to="/compute">Compute</Link> und <Link className="text-link" to="/modelle">Modelle</Link>.
       </EmptyState>
     </>

@@ -12,8 +12,13 @@ import { inferenceConfiguration } from '../compute/registry.js'
 import { createJobStore, json, terminal } from '../inference/store.js'
 import { maxOutput, parseScheduledInference, readInferenceConfig } from '../inference/validation.js'
 import { delegation, equalSecret, type AgentConfig } from './config.js'
-import { active, absent, audit, fingerprint, locked, runDetails, type Run } from './store.js'
-import { isTool, tools, toolResult, toolSchema } from './tool-catalog.js'
+import { active, absent, audit, fingerprint, locked, runDetails, type Run, type Tx } from './store.js'
+import { isAppOperation, isCpDraft, operations, type AppOperation } from '../integrations/catalog.js'
+import { assertVisionInput } from '../inference/vision.js'
+import { createConnectors } from '../integrations/connectors.js'
+import { appDeployment } from '../integrations/deployment.js'
+import { authorizeOperation, runBindings } from '../integrations/policy.js'
+import { isTool, tools, toolsForRun, toolResult, toolSchema } from './tool-catalog.js'
 
 const identifier = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
 const call = z.object({ id: identifier, type: z.literal('function'), function: z.object({
@@ -26,7 +31,7 @@ const openAI = z.strictObject({
   stream: z.boolean().default(false), stream_options: z.strictObject({ include_usage: z.boolean() }).optional(),
   max_tokens: z.number().int().positive().max(65536).optional(),
   max_completion_tokens: z.number().int().positive().max(65536).optional(),
-  tools: z.array(z.object({ type: z.literal('function'), function: z.object({ name: identifier }) })).max(2).default([]),
+  tools: z.array(z.object({ type: z.literal('function'), function: z.object({ name: identifier }) })).max(8).default([]),
   tool_choice: z.enum(['auto', 'none']).optional(),
   temperature: z.number().min(0).max(2).optional(),
 })
@@ -69,6 +74,8 @@ export function createAgentGateway(db: Database, config: AgentConfig, accepting:
   const router = express.Router()
   const jobs = createJobStore(db, readInferenceConfig())
   let callbacks = 0
+  let appCalls = 0
+  const connectors = createConnectors()
 
   async function authorized(runId: string, token: string | undefined, requestId: string, tx: Pick<Database, 'agentRun'>) {
     const row = await tx.agentRun.findUnique({ where: { id: runId }, include: runDetails })
@@ -111,6 +118,11 @@ export function createAgentGateway(db: Database, config: AgentConfig, accepting:
     try {
       const job = await locked(db, async (tx) => {
         const run = await authorized(runId.data, callbackToken, requestId, tx)
+        const runTools = toolsForRun(config.tools, run.appBindings)
+        if (data.tools.some(({ function: tool }) => !isTool(tool.name) || !runTools.includes(tool.name))) throw denied(requestId, 'policy')
+        for (const name of runTools) if (isAppOperation(name)) {
+          await authorizeOperation(tx, run.session.ownerId, run.appBindings, name, null)
+        }
         const modelSteps = run.steps.filter((step) => step.kind === 'MODEL')
         const previous = modelSteps.find((step) => step.key === 'model:' + key.data)
         if (previous) {
@@ -118,7 +130,7 @@ export function createAgentGateway(db: Database, config: AgentConfig, accepting:
           return tx.inferenceJob.findUniqueOrThrow({ where: { id: previous.jobId } })
         }
         if (modelSteps.length >= config.modelCalls || modelSteps.some((step) => step.fingerprint === hash ||
-            step.job?.status !== 'SUCCEEDED') || run.steps.some((step) => step.state === 'PENDING')) throw busy()
+            step.job?.status !== 'SUCCEEDED') || run.steps.some((step) => ['PENDING', 'EXECUTING'].includes(step.state))) throw busy()
         const previousJobs = await tx.inferenceJob.findMany({ where: { agentStep: { runId: run.id }, status: 'SUCCEEDED' },
           select: { toolCalls: true } })
         const known = new Map(previousJobs.flatMap((entry) => (entry.toolCalls ?? []) as unknown as AgentToolCall[])
@@ -160,7 +172,8 @@ export function createAgentGateway(db: Database, config: AgentConfig, accepting:
           data.max_tokens ?? data.max_completion_tokens ?? config.output)
         if (outputTokens < 1) throw busy()
         const input = parseScheduledInference({ kind: 'CHAT', routing: 'MANUAL', agent: true, model: config.model,
-          messages, contextTokens: context, outputTokens, thinking: config.thinking, tools: enabledTools }) as AgentModelRequest
+          messages, contextTokens: context, outputTokens, thinking: config.thinking, tools: enabledTools,
+          ...(runTools.some(isAppOperation) ? { localOnly: true } : {}) }) as AgentModelRequest
         if (Buffer.byteLength(JSON.stringify(messages)) + outputTokens +
             Buffer.byteLength(JSON.stringify(enabledTools.filter(isTool).map(toolSchema))) > context) throw invalid()
         const now = Date.now()
@@ -204,6 +217,10 @@ export function createAgentGateway(db: Database, config: AgentConfig, accepting:
         if (row.status !== 'SUCCEEDED' && terminal(row.status)) throw modelFailure(row.reason)
         await authorized(runId.data, callbackToken, requestId, db)
         if (row.status === 'SUCCEEDED') {
+          const current = await authorized(runId.data, callbackToken, requestId, db)
+          for (const name of toolsForRun(config.tools, current.appBindings)) if (isAppOperation(name)) {
+            await authorizeOperation(db, current.session.ownerId, current.appBindings, name, null)
+          }
           const calls = toolCalls(row)
           const finish = calls.length ? 'tool_calls' : (row.usage as { finishReason?: string } | null)?.finishReason === 'length' ? 'length' : 'stop'
           if (data.stream) {
@@ -255,6 +272,163 @@ export function createAgentGateway(db: Database, config: AgentConfig, accepting:
     }
   })
 
+  function derivedResource(run: Run, name: AppOperation, args: Record<string, unknown>) {
+    const required = name === 'cp_project_draft' ? { field: 'customerId', operation: 'customers.create' } :
+      name === 'cp_task_draft' || name === 'cp_measurement_draft' ? { field: 'projectId', operation: 'projects.create' } : undefined
+    if (!required) return undefined
+    const bindings = runBindings(run.appBindings)
+    const current = bindings[name]
+    const writer = bindings.cp_project_commit
+    if (!writer || !current || current.integrationId !== writer.integrationId || current.grant !== writer.grant) return undefined
+    const id = args[required.field]
+    if (typeof id !== 'string') return undefined
+    const matched = run.steps.some(step => {
+      if (step.name !== 'cp_project_commit' || step.state !== 'COMPLETED') return false
+      const result = operations.cp_project_commit.output.safeParse(step.result)
+      return result.success && result.data.state === 'succeeded' && result.data.operation === required.operation &&
+        result.data.objectId === id
+    })
+    return matched ? { field: required.field, id } : undefined
+  }
+
+  async function authorizeDesignArtifact(tx: Tx, run: Run, name: AppOperation, args: Record<string, unknown>, requestId: string) {
+    if (name === 'design_import_prepare') {
+      const input = operations[name].input.parse(args)
+      await assertVisionInput(tx, run.session.ownerId, { id: input.artifactId, sha256: input.sha256, revision: input.revision })
+    }
+    if (name === 'design_import_review') {
+      const input = operations[name].input.parse(args)
+      const prepared = run.steps.filter(step => step.name === 'design_import_prepare' && step.state === 'COMPLETED')
+        .flatMap(step => {
+          const value = operations.design_import_prepare.input.safeParse(step.arguments)
+          return value.success ? [value.data] : []
+        }).find(candidate => candidate.artifactId === input.artifactId && candidate.projectId === input.projectId &&
+          candidate.revision === input.revision && fingerprint(candidate.tags) === fingerprint(input.tags))
+      if (!prepared) throw denied(requestId, 'policy')
+      await assertVisionInput(tx, run.session.ownerId, { id: prepared.artifactId, sha256: prepared.sha256, revision: prepared.revision })
+    }
+  }
+
+  async function appTool(req: Request, res: express.Response, runId: string, key: string, name: AppOperation) {
+    const requestId = res.locals.requestId
+    const token = header(req, 'x-harness-delegation')
+    const tool = operations[name]
+    const parsed = tool.input.safeParse(req.body)
+    if (!parsed.success) throw invalid()
+    const deployment = appDeployment()
+    const hash = fingerprint([name, tool.version, parsed.data])
+    const decision = await locked(db, async tx => {
+      const run = await authorized(runId, token, requestId, tx)
+      const access = await authorizeOperation(tx, run.session.ownerId, run.appBindings, name, parsed.data, deployment, derivedResource(run, name, parsed.data))
+      await authorizeDesignArtifact(tx, run, name, parsed.data, requestId)
+      const previous = run.steps.find(step => step.key === 'tool:' + key)
+      if (previous) {
+        if (previous.fingerprint !== hash) throw new ApiError(409, 'IDEMPOTENCY_CONFLICT', 'The tool arguments changed.')
+        if (previous.state === 'COMPLETED' || previous.state === 'DENIED') return { status: 200, value: tool.output.parse(previous.result) }
+        if (previous.state === 'EXECUTING') throw new ApiError(409, 'APP_IN_FLIGHT', 'The application invocation was already dispatched.')
+        if (previous.state !== 'PENDING') throw new ApiError(409, 'APP_STEP_FAILED', 'The application invocation failed.')
+        if (previous.approval?.state === 'PENDING' && previous.approval.expiresAt > new Date()) {
+          return { status: 202, value: { state: 'PENDING', stepId: previous.id } }
+        }
+        const approved = previous.approval?.state === 'APPROVED' && previous.approval.expiresAt > new Date() &&
+          previous.approval.fingerprint === hash
+        if (previous.approval?.state === 'PENDING') {
+          await tx.agentApproval.update({ where: { stepId: previous.id }, data: { state: 'EXPIRED' } })
+        }
+        await tx.agentStep.update({ where: { id: previous.id }, data: { state: 'EXECUTING' } })
+        return { run, stepId: previous.id, approved, access }
+      }
+      if (run.steps.filter(step => step.kind === 'TOOL').length >= config.toolCalls ||
+          run.steps.some(step => ['PENDING', 'EXECUTING'].includes(step.state))) throw busy()
+      const latest = await tx.inferenceJob.findFirst({ where: { agentStep: { runId: run.id }, status: 'SUCCEEDED' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { toolCalls: true } })
+      const call = (latest?.toolCalls as AgentToolCall[] | null)?.find(entry => entry.id === key && entry.name === name)
+      const actual = call && tool.input.safeParse(call.arguments)
+      if (!actual || !actual.success || fingerprint(actual.data) !== fingerprint(parsed.data)) throw denied(requestId, 'policy')
+      if (appCalls >= 8) throw busy()
+      if (name === 'cp_project_commit') {
+        const args = operations[name].input.parse(parsed.data)
+        const matchingDraft = run.steps.some(step => {
+          if (!isAppOperation(step.name) || !isCpDraft(step.name) || step.state !== 'COMPLETED') return false
+          const binding = runBindings(run.appBindings)[step.name]
+          if (binding?.integrationId !== access.row.id) return false
+          const output = operations[step.name].output.safeParse(step.result)
+          return output.success && 'fingerprint' in output.data && output.data.synthetic === (access.row.mode === 'MOCK') &&
+            output.data.reference === args.draftId && output.data.fingerprint === args.fingerprint && output.data.operation === args.operation
+
+        })
+        const alreadyAttempted = run.steps.some(step => step.name === name && step.state !== 'DENIED' &&
+          operations[name].input.safeParse(step.arguments).data?.draftId === args.draftId)
+        if (!matchingDraft || alreadyAttempted) throw denied(requestId, 'policy')
+      }
+      if (name === 'home_light_set') {
+        const { entity } = operations[name].input.parse(parsed.data)
+        if (run.steps.some(step => step.name === name && step.state !== 'DENIED' &&
+            operations[name].input.safeParse(step.arguments).data?.entity === entity)) throw denied(requestId, 'policy')
+      }
+      const step = await tx.agentStep.create({ data: {
+        runId, key: 'tool:' + key, kind: 'TOOL', name, version: tool.version,
+        fingerprint: hash, state: tool.approval ? 'PENDING' : 'EXECUTING', arguments: json(parsed.data),
+        ...(tool.approval ? { approval: { create: { state: 'PENDING', fingerprint: hash,
+          expiresAt: new Date(Math.min(Date.now() + 120000, run.deadline.getTime())) } } } : {}),
+      } })
+      await tx.agentRun.update({ where: { id: run.id }, data: {
+        status: tool.approval ? 'WAITING_FOR_APPROVAL' : 'WAITING_FOR_TOOL',
+        revision: { increment: 1 }, events: audit(run, tool.approval ? 'TOOL_APPROVAL' : 'TOOL_DISPATCH'),
+      } })
+      if (tool.approval) return { status: 202, value: { state: 'PENDING', stepId: step.id } }
+      return { run, stepId: step.id, approved: true, access }
+    })
+
+    if ('status' in decision) {
+      res.status(decision.status!).json(decision.value)
+      return
+    }
+    const { run, stepId, approved, access } = decision
+    const controller = new AbortController()
+    const onClose = () => controller.abort()
+    res.on('close', onClose)
+    appCalls++
+    try {
+      const deadline = AbortSignal.timeout(Math.max(1, Math.min(8000, run.deadline.getTime() - Date.now())))
+      const output = await connectors.invoke(name, parsed.data, access.grant, { run: runId, step: stepId },
+        AbortSignal.any([controller.signal, deadline]), access.target, approved)
+      if (Buffer.byteLength(JSON.stringify(output)) > 16_384) throw new ApiError(502, 'APP_OUTPUT_LIMIT', 'The application result exceeded its limit.')
+      await locked(db, async tx => {
+        const current = await authorized(runId, token, requestId, tx)
+        await authorizeOperation(tx, current.session.ownerId, current.appBindings, name, parsed.data, undefined,
+          derivedResource(current, name, parsed.data))
+        await authorizeDesignArtifact(tx, current, name, parsed.data, requestId)
+        await tx.agentStep.update({ where: { id: stepId, state: 'EXECUTING' },
+          data: { result: json(output), state: approved ? 'COMPLETED' : 'DENIED' } })
+        await tx.agentRun.update({ where: { id: runId }, data: {
+          status: 'RUNNING', revision: { increment: 1 }, events: audit(current, approved ? 'TOOL_COMPLETED' : 'TOOL_DENIED'),
+        } })
+      })
+      log('info', 'application_invocation', { requestId, runId, stepId, integrationId: access.row.id,
+        operation: name, status: approved ? 'completed' : 'denied', policyVersion: 1 })
+      res.json(output)
+    } catch (error) {
+      const reason = error instanceof ApiError ? error.code : 'APP_INVOCATION_FAILED'
+      const unknown = (name === 'cp_project_commit' || name === 'home_light_set') && approved &&
+        !['APP_CONFLICT', 'APP_CP_APPROVAL_REQUIRED', 'APP_UNAUTHORIZED'].includes(reason)
+      await locked(db, async tx => {
+        const current = await tx.agentRun.findUnique({ where: { id: runId } })
+        const changed = await tx.agentStep.updateMany({ where: { id: stepId, state: 'EXECUTING' },
+          data: { state: unknown ? 'UNKNOWN' : 'FAILED', result: json({ reason }) } })
+        if (current?.status === 'WAITING_FOR_TOOL' && changed.count) await tx.agentRun.update({
+          where: { id: runId }, data: { status: 'RUNNING', revision: { increment: 1 }, events: audit(current, 'TOOL_FAILED') },
+        })
+      })
+      log('info', 'application_invocation', { requestId, runId, stepId, integrationId: access.row.id,
+        operation: name, status: unknown ? 'unknown' : 'failed', reason, policyVersion: 1 })
+      throw error
+    } finally {
+      appCalls--
+      res.off('close', onClose)
+    }
+  }
+
   router.post('/tools/:name', ...serviceOnly, async (req, res) => {
     const requestId = res.locals.requestId
     const runId = z.uuid().safeParse(header(req, 'x-harness-run'))
@@ -262,12 +436,17 @@ export function createAgentGateway(db: Database, config: AgentConfig, accepting:
     const name = req.params.name
     if (!runId.success || !key.success) throw denied(requestId, 'delegation')
     if (typeof name !== 'string' || !isTool(name) || !config.tools.includes(name)) throw denied(requestId, 'policy')
+    if (isAppOperation(name)) {
+      await appTool(req, res, runId.data, key.data, name)
+      return
+    }
     const tool = tools[name]
     const parsed = tool.input.safeParse(req.body)
     if (!parsed.success) throw invalid()
     const hash = fingerprint([name, tool.version, parsed.data])
     const result = await locked(db, async (tx) => {
       const run = await authorized(runId.data, header(req, 'x-harness-delegation'), requestId, tx)
+      if (!toolsForRun(config.tools, run.appBindings).includes(name)) throw denied(requestId, 'policy')
       const owner = await tx.user.findUniqueOrThrow({ where: { id: run.session.ownerId }, select: { role: true } })
       if (!tool.roles.includes(owner.role) || !tool.agents.includes(run.session.agentId)) throw denied(requestId, 'policy')
       const previous = run.steps.find((step) => step.key === 'tool:' + key.data)
@@ -289,7 +468,7 @@ export function createAgentGateway(db: Database, config: AgentConfig, accepting:
         return output
       }
       if (run.steps.filter((step) => step.kind === 'TOOL').length >= config.toolCalls ||
-          run.steps.some((step) => step.state === 'PENDING')) throw busy()
+          run.steps.some((step) => ['PENDING', 'EXECUTING'].includes(step.state))) throw busy()
       const modelJobs = await tx.inferenceJob.findMany({ where: { agentStep: { runId: run.id }, status: 'SUCCEEDED' },
         select: { toolCalls: true } })
       const authorizedCall = modelJobs.flatMap((entry) => (entry.toolCalls ?? []) as unknown as AgentToolCall[])

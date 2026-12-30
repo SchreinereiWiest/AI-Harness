@@ -8,7 +8,7 @@ import { api } from '../api'
 import { useAuth } from '../auth/context'
 import { formattedTime } from '../components/computeFormatting'
 import { JobDetails } from '../components/JobDetails'
-import { seconds } from '../components/inferenceLabels'
+import { jobKindLabels, seconds } from '../components/inferenceLabels'
 import { Markdown } from '../components/Markdown'
 import { EmptyState, ErrorState, LoadingState } from '../components/States'
 import { stageLabels, stageOf, statusLabel, taskReason } from '../components/taskStatus'
@@ -20,6 +20,17 @@ const filterKeys = ['stage', 'source', 'type', 'q', 'node', 'model', 'session', 
 const sourceNames = { assistant: 'Assistant', inference: 'Inferenz', agent: 'Agent' }
 const validRef = /^(job|run):[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
 const pinLimit = 5
+
+function sourceLinks(value: unknown) {
+  if (!value || typeof value !== 'object') return []
+  const result = value as { project?: unknown; projects?: unknown; tasks?: unknown; items?: unknown }
+  return [result.project, result.projects, result.tasks, result.items].flatMap(items => Array.isArray(items) ? items : [items])
+    .flatMap(item => {
+      if (!item || typeof item !== 'object' || typeof item.url !== 'string' || typeof item.label !== 'string') return []
+      const url = URL.parse(item.url)
+      return url?.protocol === 'https:' && !url.username && !url.password ? [{ url: url.href, label: item.label as string }] : []
+    })
+}
 
 function pinned(query: URLSearchParams) {
   const refs = ['job', 'run'].flatMap((key) => query.getAll(key).map((id) => `${key}:${id}`))
@@ -148,7 +159,7 @@ export function TaskInspector({ detail, open, scope, close, refresh, now }: { de
   const [error, setError] = useState<unknown>()
   const actionBusy = useRef(false)
   const retryKey = useRef<string | undefined>(undefined)
-  const title = detail.type === 'job' ? detail.job.kind === 'EMBED' ? 'Embedding' : 'Inferenz' : detail.run.agentName
+  const title = detail.type === 'job' ? jobKindLabels[detail.job.kind] : detail.run.agentName
   const base = scope === 'global' ? '/admin/aufgaben' : '/aufgaben'
   const source = view.retryOfId ? `${base}?${kind}=${view.retryOfId}` : null
 
@@ -211,7 +222,12 @@ export function TaskInspector({ detail, open, scope, close, refresh, now }: { de
             <Layers3 size={17} aria-hidden /><span>{step.kind === 'MODEL' ? 'Modellaufruf' : step.name}<small>{taskReason(step.reason ?? step.state)}</small></span><ChevronRight size={15} aria-hidden />
           </button> : <p>{step.kind === 'TOOL' ? 'Werkzeug' : 'Modell'} · {step.name} · {taskReason(step.state)}</p>}
           {own && step.approval?.state === 'PENDING' && <ApprovalCard run={id} step={step} now={now} changed={refresh} />}
-          {own && step.result != null && <details><summary>Schrittergebnis</summary><pre>{JSON.stringify(step.result, null, 2)}</pre></details>}
+          {own && step.result != null && <details><summary>Schrittergebnis</summary>
+            {sourceLinks(step.result).map(source => <p key={source.url}>
+              <a className="text-link" href={source.url} target="_blank" rel="noopener noreferrer">{source.label}</a>
+            </p>)}
+            <pre>{JSON.stringify(step.result, null, 2)}</pre>
+          </details>}
         </li>)}</ol>
       </div>}
       <ol className="task-timeline">{detail.run.events.map((event, index) => <li key={`${event.at}-${index}`}>
@@ -242,7 +258,7 @@ function TaskInspectors({ ids, selected, scope, open, close, select, back, now }
     <div className="inspector-tabs" aria-label="Offene Aufträge">{ids.map((ref) => {
       const item = details.get(ref)
       return <button key={ref} type="button" className="button secondary" aria-pressed={selected === ref} onClick={() => select(ref)}>
-        {item?.type === 'run' ? item.run.agentName : item?.type === 'job' && item.job.kind === 'EMBED' ? 'Embedding' : ref.startsWith('job:') ? 'Inferenz' : 'Agent'}
+        {item?.type === 'run' ? item.run.agentName : item?.type === 'job' ? jobKindLabels[item.job.kind] : ref.startsWith('job:') ? 'Inferenz' : 'Agent'}
       </button>
     })}</div>
     {error && <ErrorState error={error.cause} retry={refresh} />}

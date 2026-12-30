@@ -32,6 +32,7 @@
         {
           default = package;
           harness-node-adapter = package;
+          harness-multimodal-bridge = pkgs.callPackage ./infrastructure/nixos/multimodal-bridge-package.nix { };
           harness-speech-bridge = pkgs.callPackage ./infrastructure/nixos/speech-bridge-package.nix { };
         }
       );
@@ -42,6 +43,13 @@
           services.harness-node-adapter.package =
             nixpkgs.lib.mkDefault
               self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+        };
+      nixosModules.multimodal-bridge =
+        { pkgs, lib, ... }:
+        {
+          imports = [ ./infrastructure/nixos/multimodal-bridge.nix ];
+          services.harness-multimodal-bridge.package =
+            lib.mkDefault (pkgs.callPackage ./infrastructure/nixos/multimodal-bridge-package.nix { });
         };
       nixosModules.speech-bridge =
         { pkgs, ... }:

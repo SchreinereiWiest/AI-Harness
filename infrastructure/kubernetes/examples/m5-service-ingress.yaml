@@ -1,0 +1,45 @@
+# Vorlage im Ziel-Namespace. Labels, Namespace und Port an den privaten Dienst binden.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-harness-application-service
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: replace-private-service
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: replace-harness-namespace
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: ai-harness
+      ports:
+        - protocol: TCP
+          port: 5443
+---
+# Vorlage im Harness-Namespace für den separaten mTLS-Compute-Listener.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-design-vision-submitter
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: ai-harness
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: replace-design-namespace
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/component: replace-design-submitter
+      ports:
+        - protocol: TCP
+          port: 5444

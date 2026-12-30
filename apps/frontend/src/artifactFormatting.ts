@@ -2,6 +2,7 @@ import type { ArtifactContent } from '@ai-harness/shared'
 
 export function contentText(content: ArtifactContent) {
   if ('text' in content) return content.text
+  if (content.kind === 'IMAGE') return 'PNG · ' + content.width + ' × ' + content.height
   if (content.kind === 'LIST') return content.items.join('\n')
   return [content.columns, ...content.rows].map((row) => row.join('\t')).join('\n')
 }

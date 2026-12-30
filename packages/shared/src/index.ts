@@ -60,4 +60,6 @@ export type {
   TaskCounts, TaskDetail, TaskScope, TaskStage, TaskStatus, TaskSummary, TaskType,
 } from './workspace.js'
 
-export type { Artifact, ArtifactContent, Notice, NoticeKind, WorkspacePreferences } from './results.js'
+export type { Artifact, ArtifactContent, ArtifactImage, ArtifactInputRef, Notice, NoticeKind, WorkspacePreferences } from './results.js'
+
+export * from './integrations.js'

@@ -1,3 +1,5 @@
+import { multimodalDeployment, permitsMultimodal } from './multimodal.js'
+import { permitsRender, renderDeployment, renderModel } from './render.js'
 import express from 'express'
 import { setTimeout as wait } from 'node:timers/promises'
 import { z } from 'zod'
@@ -61,10 +63,23 @@ export function createInferenceRouter(
 
   async function validateSelection(input: InferenceRequest) {
     const node = await compute.registry.find(input.model.nodeId)
+    if (input.kind === 'MULTIMODAL_EMBED') {
+      if (!node?.enabled || !node.inferenceEnabled || node.inferenceDrain || !permitsMultimodal(input, multimodalDeployment(compute))) {
+        throw new ApiError(422, 'MODEL_NOT_ELIGIBLE', 'No matching shared image/text embedding space is available.')
+      }
+      return
+    }
+    if (input.kind === 'RENDER') {
+      if (!node?.enabled || !node.inferenceEnabled || node.inferenceDrain || !permitsRender(input, renderDeployment(compute))) {
+        throw new ApiError(422, 'RENDER_UNAVAILABLE', 'No matching verified render workflow is available.')
+      }
+      return
+    }
     const policy = node && inferenceConfiguration(node).models.find((entry) => entry.name === input.model.name &&
       (!entry.digest || entry.digest === input.model.digest))
     if (!policy || !policy.kinds.includes(input.kind) || input.contextTokens > policy.maxContext ||
-      (input.kind === 'CHAT' && ((input.thinking && !policy.thinking) || input.outputTokens > maxOutput(policy)))) {
+      (input.kind === 'VISION' && (policy.vision !== input.contract || input.outputTokens > maxOutput(policy))) ||
+        (input.kind === 'CHAT' && ((input.thinking && !policy.thinking) || input.outputTokens > maxOutput(policy)))) {
       throw new ApiError(422, 'MODEL_NOT_ELIGIBLE', 'The model does not permit the selected parameters.')
     }
   }
@@ -153,6 +168,13 @@ export function createInferenceRouter(
     res.sendStatus(204)
   })
 
+  router.get('/render/options', async (_req, res) => {
+    const deployment = renderDeployment(compute)
+    const node = deployment && await compute.registry.find(deployment.nodeId)
+    res.json(deployment && node?.enabled && node.inferenceEnabled && !node.inferenceDrain ?
+      [{ nodeId: deployment.nodeId, name: renderModel, digest: deployment.digest }] : [])
+  })
+
   router.get('/jobs', async (req, res) => {
     await recoverPeriodically()
     const query = filters.safeParse(req.query)
@@ -207,7 +229,7 @@ export function createInferenceRouter(
   router.post('/jobs/:id/retry', async (req, res) => {
     const owner = res.locals.user!.id
     const job = await owned(id(req.params.id), owner)
-    if (!terminal(job.status) || !job.request || !job.payloadUntil || job.payloadUntil <= new Date() ||
+    if (job.held || !terminal(job.status) || !job.request || !job.payloadUntil || job.payloadUntil <= new Date() ||
         (typeof job.request === 'object' && 'agent' in job.request)) {
       throw new ApiError(409, 'INFERENCE_RETRY_UNAVAILABLE', 'The original request is unavailable for retry.')
     }

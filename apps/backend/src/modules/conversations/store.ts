@@ -1,3 +1,4 @@
+import { mayReadAppRun } from '../integrations/policy.js'
 import type { ChatMessage, ChatSubmission, ChatTurn, ConversationSummary, Page, TurnResolution } from '@ai-harness/shared'
 import { Prisma, type Conversation } from '../../../generated/prisma/client.js'
 import type { Database } from '../../db/client.js'
@@ -14,7 +15,7 @@ export const turnData = {
   voice: { select: { id: true } },
   job: { select: { id: true, ownerId: true, request: true, text: true, revision: true, status: true, reason: true, usage: true,
     payloadUntil: true } },
-  run: { select: { id: true, input: true, output: true, revision: true, status: true, reason: true, payloadUntil: true,
+  run: { select: { id: true, appBindings: true, input: true, output: true, revision: true, status: true, reason: true, payloadUntil: true,
     session: { select: { ownerId: true } } } },
 } satisfies Prisma.ConversationTurnInclude
 
@@ -42,18 +43,22 @@ function backedBy(row: Turn, owner: string) {
   throw missing()
 }
 
-export function turnView(row: Turn, owner: string): ChatTurn {
+export function turnView(row: Turn, owner: string, authorized = true): ChatTurn {
   const task = backedBy(row, owner)
   const retained = task.active || Boolean(task.row.payloadUntil && task.row.payloadUntil > new Date())
   const job = task.type === 'job' ? task.row : null
   const usage = job?.usage
   return { id: row.id, sequence: row.sequence, revision: task.row.revision, createdAt: row.createdAt.toISOString(), originId: row.originId,
     prompt: !retained ? null : task.type === 'job' ? directInput(task.row.request) : task.row.input,
-    answer: !retained ? null : task.type === 'job' ? task.row.text : task.row.output,
-    resolution: row.resolution ? row.resolution as unknown as TurnResolution : undefined, voiceId: retained ? row.voice?.id : null,
+    answer: !retained || !authorized ? null : task.type === 'job' ? task.row.text : task.row.output,
+    resolution: row.resolution ? row.resolution as unknown as TurnResolution : undefined, voiceId: retained && authorized ? row.voice?.id : null,
     task: { id: task.row.id, type: task.type }, status: task.row.status, reason: task.row.reason,
     finishReason: retained && usage && typeof usage === 'object' && !Array.isArray(usage) && usage.finishReason === 'length' ? 'length' : null,
   }
+}
+
+export async function authorizedTurn(db: Database | Tx, row: Turn, owner: string) {
+  return turnView(row, owner, !row.run || await mayReadAppRun(db, owner, row.run.appBindings))
 }
 
 export function turnIsActive(value: ChatTurn) {
@@ -83,7 +88,7 @@ export function conversations(db: Database, compute: ComputeModule, config: Agen
     const rows = await db.conversationTurn.findMany({ where: { conversationId: id, sequence: before ? { lt: before } : undefined },
       include: turnData, orderBy: { sequence: 'desc' }, take: pageSize + 1 })
     const items = rows.slice(0, pageSize)
-    return { items: items.map((row) => turnView(row, owner)).reverse(),
+    return { items: (await Promise.all(items.map(row => authorizedTurn(db, row, owner)))).reverse(),
       nextCursor: rows.length > pageSize ? String(items.at(-1)!.sequence) : null }
   }
 
@@ -93,12 +98,12 @@ export function conversations(db: Database, compute: ComputeModule, config: Agen
 
   return {
     capabilities: async () => (await assistantOptions(db, compute, config)).modes,
-    options: () => assistantOptions(db, compute, config),
+    options: (owner: string) => assistantOptions(db, compute, config, owner),
     owned, recent,
     async newest(id: string, owner: string) {
       await owned(id, owner)
       const row = await latest(db, id)
-      return row ? turnView(row, owner) : null
+      return row ? authorizedTurn(db, row, owner) : null
     },
     async create(id: string, ownerId: string, mode: Conversation['mode'], forkedFromId?: string) {
       if (forkedFromId) await owned(forkedFromId, ownerId)
@@ -118,13 +123,13 @@ export function conversations(db: Database, compute: ComputeModule, config: Agen
         const previous = await tx.conversationTurn.findUnique({ where: { conversationId_requestKey: { conversationId: id, requestKey: key } }, include: turnData })
         if (previous) {
           if (previous.fingerprint !== hash) throw conflict('IDEMPOTENCY_CONFLICT')
-          return turnView(previous, owner)
+          return authorizedTurn(tx, previous, owner)
         }
         if (chat.archivedAt) throw conflict('CHAT_ARCHIVED')
         const last = await latest(tx, id)
         if (last && backedBy(last, owner).active) throw conflict('CHAT_BUSY')
         const replacement = 'action' in input
-        const prior = last && turnView(last, owner)
+        const prior = last && await authorizedTurn(tx, last, owner)
         if (replacement && (!prior || prior.id !== input.turnId || !prior.prompt ||
             (input.action === 'retry' ? !['FAILED', 'CANCELLED'].includes(prior.status) : prior.status !== 'SUCCEEDED') ||
             (input.action === 'continue' && (!prior.answer || prior.finishReason !== 'length')))) {
@@ -139,15 +144,18 @@ export function conversations(db: Database, compute: ComputeModule, config: Agen
         const history = (await tx.conversationTurn.findMany({ where: { conversationId: id,
           sequence: origin ? { lt: origin.sequence } : undefined }, orderBy: { sequence: 'desc' }, take: 48, include: turnData }))
           .map((row) => turnView(row, owner))
+        const selected = await resolveAssistant(tx, compute, config, input, chat.mode, text, owner)
+        const { resolution } = selected
+        if (replacement && (selected.bindings || (prior?.resolution?.profileId ?? 'allgemein') !== resolution.profileId)) {
+          throw conflict('CHAT_ACTION_UNAVAILABLE')
+        }
         const seen = new Set<string>()
         const context = history.filter((row) => {
           const group = row.originId ?? row.id
           if (seen.has(group)) return false
           seen.add(group)
-          return row.status === 'SUCCEEDED' && row.prompt && row.answer
+          return (row.resolution?.profileId ?? 'allgemein') === resolution.profileId && row.status === 'SUCCEEDED' && row.prompt && row.answer
         })
-        const selected = await resolveAssistant(tx, compute, config, input, chat.mode, text)
-        const { resolution } = selected
         const resultId = 'text' in input ? input.resultId : undefined
         const reference = resultId && await ownedArtifact(tx, resultId, owner, 'text' in input ? input.resultVersion : undefined)
         if (reference) {
@@ -155,7 +163,7 @@ export function conversations(db: Database, compute: ComputeModule, config: Agen
           resolution.resultId = reference.id
           resolution.resultVersion = reference.version
         }
-        const useHistory = input.context !== 'message'
+        const useHistory = input.context !== 'message' && !selected.bindings
         const contextError = () => new ApiError(422, 'CHAT_CONTEXT_LIMIT', 'Select only the new message or use a smaller output budget.')
         const executionKey = crypto.randomUUID()
         let link: { jobId: string } | { runId: string }
@@ -163,11 +171,11 @@ export function conversations(db: Database, compute: ComputeModule, config: Agen
         if (!selected.direct) {
           if (continuing || reference) throw conflict('CHAT_ACTION_UNAVAILABLE')
           if (text.length > 2048 || Buffer.byteLength(text) > 4096) throw new ApiError(400, 'CHAT_MESSAGE_TOO_LONG', 'Agent message is too long.')
-          const row = await agents.enqueueIn(tx, owner, executionKey, { text, sessionId: chat.agentSessionId ?? undefined,
+          const row = await agents.enqueueIn(tx, owner, executionKey, { text, sessionId: selected.bindings ? undefined : chat.agentSessionId ?? undefined, bindings: selected.bindings,
             context: useHistory ? context.slice(0, 2).reverse().map(({ prompt, answer }) => ({ user: prompt, assistant: answer })) : [],
             exactContext: input.mode !== undefined })
           link = { runId: row.id }
-          agentSessionId = row.sessionId
+          agentSessionId = selected.bindings ? undefined : row.sessionId
           if (originId && prior?.task.type === 'run') await tx.agentRun.update({ where: { id: row.id }, data: { retryOfId: prior.task.id } })
         } else {
           const messages: ChatMessage[] = [{ role: 'user', content: text }]
@@ -214,7 +222,7 @@ export function conversations(db: Database, compute: ComputeModule, config: Agen
           turn = await tx.conversationTurn.findUniqueOrThrow({ where: { id: turnId }, include: turnData })
         }
         await tx.conversation.update({ where: { id }, data: { updatedAt: new Date(), agentSessionId } })
-        return turnView(turn, owner)
+        return authorizedTurn(tx, turn, owner)
       })
     },
     async cancel(id: string, owner: string, turnId: string) {

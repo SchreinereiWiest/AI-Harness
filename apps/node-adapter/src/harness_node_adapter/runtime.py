@@ -9,7 +9,8 @@ import tempfile
 
 from aiohttp import ClientSession, ClientTimeout, UnixConnector, web
 
-from .security import Refusal, read_bounded, strict_json
+from .gateway import BINDING
+from .security import DEMO_TOOLS, Refusal, read_bounded, strict_json
 
 RUN_NAMESPACES = ("user", "pid", "mnt", "net")
 
@@ -105,9 +106,12 @@ class SandboxedRuntime:
         session = ClientSession(connector=UnixConnector(path=root / "runtime.sock", force_close=True),
                                 trust_env=False)
         child = NativeRuntime(process, runner, session, directory, token)
+        binding = app.get(BINDING)
+        manifest = binding.manifest if binding else None
+        tools = tuple(name for name in self.settings.tools if name in DEMO_TOOLS) if manifest is None else tuple(manifest)
         try:
             process.stdin.write(json.dumps({"local_auth": token, "alias": self.settings.alias,
-                                            "tools": self.settings.tools, "timeout": self.settings.timeout,
+                                            "tools": tools, "manifest": manifest, "timeout": self.settings.timeout,
                                             "context": self.settings.context, "output": self.settings.output,
                                             "model_calls": self.settings.model_calls,
                                             "parent_namespaces": {name: os.stat(f"/proc/self/ns/{name}").st_ino

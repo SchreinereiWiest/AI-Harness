@@ -36,7 +36,7 @@ export interface TurnResolution {
   profileName: string
   requested: AssistantMode
   mode: Exclude<AssistantMode, 'AUTO'>
-  reason: 'SELECTED' | 'QUICK_QUESTION' | 'COMPLEX_ANALYSIS' | 'MULTI_STEP'
+  reason: 'SELECTED' | 'QUICK_QUESTION' | 'COMPLEX_ANALYSIS' | 'MULTI_STEP' | 'APPLICATION_INTENT'
   classification: 'LOCAL'
   model: string
   context: number

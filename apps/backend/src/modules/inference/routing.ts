@@ -1,3 +1,5 @@
+import { multimodalDeployment, permitsMultimodal, type MultimodalDeployment } from './multimodal.js'
+import { permitsRender, renderDeployment, type RenderDeployment } from './render.js'
 import type { ComputeNodeStatus, ScheduledInference, ModelDeployment, NodeModels } from '@ai-harness/shared'
 import { maxOutput } from './validation.js'
 import type { ComputeModule } from '../compute/index.js'
@@ -6,6 +8,8 @@ import { inferenceConfiguration, type RegisteredNode } from '../compute/registry
 export type Snapshot = {
   node: RegisteredNode; status: ComputeNodeStatus; inventory: NodeModels; inferenceAllowed: boolean
   residencyVersion?: string
+  render?: RenderDeployment
+  multimodal?: MultimodalDeployment
   observation?: { runningFrom: number; gpuFrom: number }
 }
 export type Reservation = { nodeId: string | null; reservedMiB: number | null; held: boolean; decision: string | null
@@ -20,6 +24,8 @@ type AdmissionState = {
 }
 
 export async function snapshots(compute: ComputeModule, refreshResidency = false): Promise<Snapshot[]> {
+  const render = renderDeployment(compute)
+  const multimodal = multimodalDeployment(compute)
   return (await compute.registry.list()).map((node) => {
     const managed = inferenceConfiguration(node).residency.mode === 'BOUNDED_TTL'
     if (refreshResidency && managed && node.inferenceEnabled && !node.inferenceDrain) compute.monitor.check(node, 1000)
@@ -29,6 +35,8 @@ export async function snapshots(compute: ComputeModule, refreshResidency = false
         residencyVersion: compute.policy.ollamaResidency(node.inferenceUrl, node.ollamaUrl)?.version,
         observation: compute.monitor.inferenceObservation(node),
       } : {}),
+      render: render?.nodeId === node.id ? render : undefined,
+      multimodal: multimodal?.nodeId === node.id ? multimodal : undefined,
       status: compute.monitor.nodeStatus(node), inventory: compute.monitor.models(node),
     }
   })
@@ -88,10 +96,44 @@ export function routeJob(input: ScheduledInference, nodes: Snapshot[], reservati
       continue
     }
 
+    if (input.kind === 'RENDER' || input.kind === 'MULTIMODAL_EMBED') {
+      const render = input.kind === 'RENDER' ? permitsRender(input, snapshot.render) : undefined
+      const embedding = input.kind === 'MULTIMODAL_EMBED' ? permitsMultimodal(input, snapshot.multimodal) : undefined
+      const estimate = render?.template.estimatedMiB ?? embedding?.estimatedMiB
+      const timeoutMs = render?.timeoutMs ?? embedding?.timeoutMs
+      const { node, status } = snapshot
+      if (!estimate || !input.model.digest) {
+        reasons.add(input.kind === 'RENDER' ? 'RENDER_UNAVAILABLE' : 'MODEL_NOT_ELIGIBLE')
+        continue
+      }
+      const active = reservations.filter(item => item.nodeId === node.id)
+      if (active.length || state?.switches.some(item => item.nodeId === node.id)) {
+        reasons.add(active.some(item => item.held) ? 'NODE_HELD' : 'CAPACITY_EXHAUSTED')
+        continue
+      }
+      const free = Math.floor(Math.max(...status.gpus.map(gpu => gpu.memoryFreeBytes!)) / 2 ** 20) - node.inferenceReserveMiB
+      if (free < estimate) {
+        reasons.add('INSUFFICIENT_VRAM')
+        continue
+      }
+      if (status.gpus.some(gpu => gpu.utilizationPercent! > 10)) {
+        reasons.add('GPU_BUSY')
+        continue
+      }
+      const model: ModelDeployment = {
+        name: input.model.name, digest: input.model.digest, family: render ? 'ComfyUI' : 'multimodal', quantization: null,
+        capabilities: [input.kind], installed: true, loadState: 'unknown', diskBytes: null,
+        vramBytes: null, contextLength: null,
+      }
+      candidates.push({ node, model, reserve: estimate, free, active: 0,
+        loaded: false, exclusive: true, released: false, timeoutMs })
+      continue
+    }
     const model = snapshot.inventory.models.find((value) => value.installed === true &&
       value.name === input.model.name && (!input.model.digest || value.digest === input.model.digest))
     const policy = model && policyFor(snapshot, model)
     if (!model || !policy || !policy.kinds.includes(input.kind) || input.contextTokens > policy.maxContext ||
+        (input.kind === 'VISION' && (policy.vision !== input.contract || input.outputTokens > maxOutput(policy))) ||
         (input.kind === 'CHAT' && ((input.thinking && !policy.thinking) || input.outputTokens > maxOutput(policy))) ||
         ('agent' in input && (!policy.agent || !policy.memoryMiB || policy.digest !== input.model.digest ||
           (input.tools.length > 0 && !policy.agentTools)))) {
@@ -165,7 +207,7 @@ export function routeJob(input: ScheduledInference, nodes: Snapshot[], reservati
       } else reasons.add('MODEL_SWITCH_NEEDED')
       continue
     }
-    if (active.length >= node.inferenceSlots || active.some((job) => job.decision === 'EXCLUSIVE_TEST') ||
+    if (active.length >= node.inferenceSlots || active.some((job) => job.decision === 'EXCLUSIVE_TEST' || job.decision === 'RENDER_EXCLUSIVE' || job.decision === 'MULTIMODAL_EXCLUSIVE') ||
       (managed && active.length > 0 && (!loaded || planned ||
         active.some((job) => job.modelName !== model.name || job.assignedDigest !== model.digest)))) {
       reasons.add('CAPACITY_EXHAUSTED')
@@ -188,14 +230,15 @@ export function routeJob(input: ScheduledInference, nodes: Snapshot[], reservati
   const selected = candidates[0]
   switches.sort((a, b) => a.expiresAt - b.expiresAt || a.node.id.localeCompare(b.node.id))
   return selected ? {
-    selected, switch: undefined, release: undefined, reason: selected.exclusive ? 'EXCLUSIVE_TEST' : input.routing === 'MANUAL' ? 'MANUAL_NODE' :
+    selected, switch: undefined, release: undefined, reason: input.kind === 'RENDER' ? 'RENDER_EXCLUSIVE' :
+      input.kind === 'MULTIMODAL_EMBED' ? 'MULTIMODAL_EXCLUSIVE' : selected.exclusive ? 'EXCLUSIVE_TEST' : input.routing === 'MANUAL' ? 'MANUAL_NODE' :
       selected.loaded ? 'RESIDENT_MODEL' : 'AVAILABLE_VRAM',
   } : {
     selected: null, release, switch: state?.switches.some((value) => value.jobId === state.jobId) ? undefined : switches[0], reason: [
       'NODE_HELD', 'MODEL_AWAITING_RELEASE', 'MODEL_AWAITING_TELEMETRY', 'MODEL_RELEASE_UNCONFIRMED',
       'MODEL_SWITCH_NEEDED', 'MODEL_SWITCH_RESERVED',
       'CAPACITY_EXHAUSTED', 'GPU_BUSY', 'MODEL_RESIDENCY_EXTERNAL', 'INSUFFICIENT_VRAM', 'TELEMETRY_UNAVAILABLE',
-      'MEMORY_ESTIMATE_REQUIRED', 'MODEL_STATE_UNAVAILABLE', 'MODEL_NOT_ELIGIBLE', 'NODE_DRAINING',
+      'MEMORY_ESTIMATE_REQUIRED', 'RENDER_UNAVAILABLE', 'MODEL_STATE_UNAVAILABLE', 'MODEL_NOT_ELIGIBLE', 'NODE_DRAINING',
       'RESIDENCY_UNSUPPORTED', 'NODE_OFFLINE', 'INFERENCE_TARGET_BLOCKED', 'INFERENCE_DISABLED',
     ].find((code) => reasons.has(code)) ?? 'NO_ELIGIBLE_NODE',
   }

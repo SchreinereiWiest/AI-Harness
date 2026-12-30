@@ -4,6 +4,12 @@ import { ApiError } from '../api'
 
 const errorMessages: Record<string, string> = {
   OFFLINE: 'Offline. Die Änderung wurde nicht gesendet.',
+  ARTIFACT_STORAGE_UNAVAILABLE: 'Der private Dateispeicher ist gerade nicht verfügbar.',
+  ARTIFACT_IMAGE_INVALID: 'Das Bild muss ein gültiges PNG mit höchstens 4 MiB und maximal 2048 Pixeln pro Seite sein.',
+  RENDER_UNAVAILABLE: 'Der lokale Render-Workflow ist gerade nicht freigegeben.',
+  APP_CP_APPROVAL_REQUIRED: 'Der aktuelle Entwurf braucht die Freigabe durch eine andere berechtigte Person in Carpenters.',
+  ASSISTANT_CONTEXT_AMBIGUOUS: 'Mehrere Anwendungsbereiche passen zur Anfrage. Wähle bitte ein Profil.',
+  ASSISTANT_APP_UNAVAILABLE: 'Für diesen Anwendungsbereich sind derzeit keine Funktionen freigegeben.',
   ASSISTANT_CLARIFY: 'Bitte formuliere die Anfrage ohne Zugangsdaten oder externe Weitergabe.',
   ASSISTANT_ROUTE_UNAVAILABLE: 'Für Profil, Modus und Ausgabelimit gibt es keine freigegebene lokale Route.',
   CHAT_CONTEXT_LIMIT: 'Der Verlauf passt mit diesem Ausgabelimit nicht ins Kontextfenster. Wähle unter Parameter „Nur neue Nachricht verwenden“ oder reduziere das Ausgabelimit.',

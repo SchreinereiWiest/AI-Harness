@@ -76,6 +76,9 @@ enum InferenceStatus {
 enum InferenceKind {
   CHAT
   EMBED
+  VISION
+  RENDER
+  MULTIMODAL_EMBED
 }
 
 enum InferenceRouting {
@@ -133,6 +136,11 @@ model InferenceJob {
   @@index([nodeId, status])
   @@index([nodeId, finishedAt])
   @@index([payloadUntil])
+  appRequest     AppComputeRequest?
+  inputFileId    String?          @db.Uuid
+  inputFile      ResultFile?      @relation(fields: [inputFileId], references: [id], onDelete: SetNull)
+
+  @@index([inputFileId, status])
 }
 
 model InferenceModelSwitch {
@@ -190,6 +198,7 @@ model AgentRun {
   fingerprint    String
   profile        String
   agentVersion   Int
+  appBindings    Json @default("{}")
   status         AgentStatus @default(QUEUED)
   reason         String?
   input          String?
@@ -339,6 +348,7 @@ model ResultArtifact {
   revisions ResultRevision[]
 
   @@index([turnId])
+  file        ResultFile?
 }
 
 model ResultRevision {
@@ -371,4 +381,51 @@ model NotificationRead {
   readAt  DateTime @default(now())
 
   @@id([ownerId, key])
+}
+
+model AppIntegration {
+  id          String   @id @db.Uuid
+  type        String
+  name        String
+  targetRef   String
+  mode        String
+  enabled     Boolean  @default(false)
+  drain       Boolean  @default(false)
+  version     Int      @default(1)
+  scopes      String[]
+  status      String   @default("UNCHECKED")
+  checkedAt   DateTime?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([type, enabled, drain])
+}
+
+model ResultFile {
+  id          String   @id @db.Uuid
+  artifactId  String   @unique @db.Uuid
+  artifact    ResultArtifact @relation(fields: [artifactId], references: [id], onDelete: Cascade)
+  sourceHash  String   @db.Char(64)
+  sha256      String?  @db.Char(64)
+  byteLength  Int?
+  width       Int?
+  height      Int?
+  state       String   @default("STAGING")
+  createdAt   DateTime @default(now())
+  expiresAt   DateTime
+  jobs        InferenceJob[]
+
+  @@index([state, expiresAt])
+}
+
+model AppComputeRequest {
+  id           String   @id @default(uuid()) @db.Uuid
+  clientId     String
+  sourceItem   String   @db.Uuid
+  fingerprint  String   @db.Char(64)
+  jobId        String   @unique @db.Uuid
+  job          InferenceJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  createdAt    DateTime @default(now())
+
+  @@unique([clientId, sourceItem, fingerprint])
 }

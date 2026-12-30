@@ -7,7 +7,7 @@ import { ApiError } from '../../http/errors.js'
 import type { createAuth } from '../auth/router.js'
 import type { TargetPolicy } from '../../adapters/compute/policy.js'
 import { createTargetClient, RemoteFailure } from '../../adapters/compute/transport.js'
-import { turnData, turnView } from '../conversations/store.js'
+import { turnData, authorizedTurn } from '../conversations/store.js'
 
 const maxUpload = 8 * 1024 * 1024
 const rate = z.union([z.literal(8000), z.literal(11025), z.literal(12000), z.literal(16000), z.literal(22050),
@@ -220,7 +220,7 @@ export function createVoiceRouter(db: Database, auth: ReturnType<typeof createAu
       where: { id: parsed.data, conversation: { ownerId: owner } }, include: turnData,
     })
     if (!row) throw voiceError('RESULT_NOT_FOUND', 404)
-    const turn = turnView(row, owner)
+    const turn = await authorizedTurn(db, row, owner)
     if (turn.status !== 'SUCCEEDED' || !turn.answer) throw voiceError('RESULT_NOT_FOUND', 404)
     return { row, text: turn.answer }
   }
