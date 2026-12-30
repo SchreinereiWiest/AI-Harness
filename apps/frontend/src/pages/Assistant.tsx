@@ -1,7 +1,7 @@
 import { ArrowDown, ArrowDownRight, Archive, Bot, CircleStop, Ellipsis, History, MessageSquare, PanelLeftClose, PanelLeftOpen, PanelRightOpen,
   FileText, Mic, Plus, Search, Send, Sparkles, Volume2 } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom'
+import { Link, Navigate, useLocation, useSearchParams, type To } from 'react-router-dom'
 import type { AssistantMode, AssistantOptions, AssistantSelection, ChatMode, ChatTurn, VoiceStatus, WorkspacePreferences, ConversationSnapshot, ConversationSummary, Page } from '@ai-harness/shared'
 import { api, ApiError } from '../api'
 import { useAuth } from '../auth/context'
@@ -16,6 +16,7 @@ import { TaskInspector } from './Tasks'
 import { ApprovalCard } from '../components/ApprovalCard'
 import { TurnResults } from './Results'
 import { useVoice } from '../hooks/useVoice'
+import { isConversationTab, workspaceTabLink } from '../navigation'
 
 const emptyPage: Page<ConversationSummary> = { items: [], nextCursor: null }
 const resolutionLabels = {
@@ -25,7 +26,9 @@ const recentSuggestions = ['Formuliere eine kurze E-Mail', 'Hilf mir, einen Plan
 const chatPath = (id: string) => `/assistant?chat=${id}`
 type Submission = Parameters<typeof api.sendChat>[1]
 
-function HistoryPanel({ current, update, close, onNew }: { current: string | null; update: number; close: () => void; onNew: () => void }) {
+function HistoryPanel({ current, update, close, onNew, voiceMode }: {
+  current: string | null; update: number; close: () => void; onNew: () => void; voiceMode: boolean;
+}) {
   const [items, setItems] = useState(emptyPage)
   const [query, setQuery] = useState('')
   const [archived, setArchived] = useState(false)
@@ -54,7 +57,8 @@ function HistoryPanel({ current, update, close, onNew }: { current: string | nul
     return () => { clearTimeout(debounce); listRequest.current?.abort() }
   }, [fetchPage, update, reload])
   return <div className="chat-history-inner">
-    <div className="history-actions"><button className="button primary" type="button" onClick={onNew}><Plus size={18} aria-hidden /> Neuer Chat</button>
+    <div className="history-actions"><button className="button primary" type="button" onClick={onNew}><Plus size={18} aria-hidden />
+      {voiceMode ? 'Neuer Sprachdialog' : 'Neuer Chat'}</button>
       <label className="workspace-search"><Search size={16} aria-hidden /><input type="search" value={query} maxLength={100}
         onChange={(event) => setQuery(event.target.value)} placeholder="Chats suchen" aria-label="Chats suchen" /></label></div>
     <div className="history-bar"><h2>{archived ? 'Archiv' : 'Verlauf'}</h2><button className="button icon-button" type="button"
@@ -64,7 +68,7 @@ function HistoryPanel({ current, update, close, onNew }: { current: string | nul
       {error !== undefined && <ErrorState error={error} retry={() => setReload(reload + 1)} />}
       {loading && !items.items.length && <LoadingState />}
       {!loading && !items.items.length && !error && <p className="muted history-empty">{query.trim() ? 'Keine passenden Chats.' : archived ? 'Das Archiv ist leer.' : 'Hier erscheint dein Chatverlauf.'}</p>}
-      {items.items.map((item) => <Link className="history-item" key={item.id} to={chatPath(item.id)}
+      {items.items.map((item) => <Link className="history-item" key={item.id} to={{ search: new URLSearchParams({ chat: item.id }).toString() }}
         aria-current={current === item.id ? 'page' : undefined} onClick={close}>
         {item.mode === 'AGENT' ? <Bot size={16} aria-hidden /> : <MessageSquare size={16} aria-hidden />}
         <span><strong>{item.title}</strong><small>{new Date(item.updatedAt).toLocaleDateString('de-DE', { day: 'numeric', month: 'short' })}</small></span>
@@ -214,11 +218,11 @@ function mergeTurns(previous: ChatTurn[], next: ChatTurn[]) {
   return [...turns.values()].sort((a, b) => a.sequence - b.sequence)
 }
 
-function ChatView({ id, draft, setDraft, requestTurn, fork, update, deleted, header, busy, enabled, online, delivered, startupError, selection, voiceMode, toggleVoice, capability, preferences }: {
+function ChatView({ id, draft, setDraft, requestTurn, fork, update, deleted, header, busy, enabled, online, delivered, startupError, selection, voiceMode, alternateView, capability, preferences }: {
   id: string; draft: string; setDraft: (value: string) => void; requestTurn: (id: string, input: Submission) => Promise<ChatTurn>;
   fork: (mode: ChatMode, id: string, prompt: string) => void; update: () => void; deleted: () => void;
   header: ReactNode; busy: boolean; enabled: AssistantMode[]; online: boolean; delivered?: ChatTurn; startupError?: unknown;
-  selection: AssistantSelection; voiceMode: boolean; toggleVoice: () => void; capability?: VoiceStatus; preferences?: WorkspacePreferences;
+  selection: AssistantSelection; voiceMode: boolean; alternateView: To; capability?: VoiceStatus; preferences?: WorkspacePreferences;
 }) {
   const [snapshot, setSnapshot] = useState<ConversationSnapshot>()
   const [receivedTurns, setTurns] = useState<ChatTurn[]>([])
@@ -234,12 +238,11 @@ function ChatView({ id, draft, setDraft, requestTurn, fork, update, deleted, hea
   const [transcript, setTranscript] = useState('')
   const heard = useRef<string>(null)
   const focusVoice = useRef(voiceMode)
-  useEffect(() => { focusVoice.current = voiceMode }, [voiceMode])
-  const stopVoice = useRef(voice.stop)
-  useEffect(() => { stopVoice.current = voice.stop }, [voice.stop])
+  const { stage: voiceStage, stop: stopVoice } = voice
   useEffect(() => {
-    if (!voiceMode) stopVoice.current()
-  }, [voiceMode])
+    if (focusVoice.current !== voiceMode && voiceStage !== 'idle' && voiceStage !== 'stopped') stopVoice()
+    focusVoice.current = voiceMode
+  }, [voiceMode, voiceStage, stopVoice])
   const speechAvailable = capability?.stt || capability?.tts
 
   const compact = useMedia('(max-width: 1150px)')
@@ -380,7 +383,7 @@ function ChatView({ id, draft, setDraft, requestTurn, fork, update, deleted, hea
   <section className="chat-main" aria-label="Chat">
     <div className="chat-header">{header}<div className="chat-heading"><h1>{chat.title}</h1>
       <span>{latest?.resolution?.profileName}{chat.archivedAt && ' · Archiviert'}</span></div>
-      {(speechAvailable || voiceMode) && <button className="button secondary" onClick={toggleVoice}>{voiceMode ? 'Textansicht' : 'Sprachdialog'}</button>}
+      {(speechAvailable || voiceMode) && <Link className="button secondary" to={alternateView}>{voiceMode ? 'Textansicht' : 'Sprachdialog'}</Link>}
       <details className="context-menu"><summary className="button icon-button" aria-label="Chat-Aktionen"><Ellipsis size={23} aria-hidden /></summary>
         <div className="menu-panel">
           <button type="button" onClick={() => { const name = window.prompt('Chat umbenennen', chat.title)?.trim(); if (name) void change({ title: name.slice(0, 100) }) }}>Umbenennen</button>
@@ -486,7 +489,7 @@ function LegacyOutput({ job }: { job: string }) {
     </div></div></section>
 }
 
-export function Assistant() {
+export function Assistant({ voiceMode = false }: { voiceMode?: boolean }) {
   const [query, setQuery] = useSearchParams()
   const location = useLocation()
   const { session } = useAuth()
@@ -495,8 +498,8 @@ export function Assistant() {
   const online = useOnline()
   const { data: options, error: capabilitiesError, refresh } = usePolling(api.assistantOptions, 10000)
   const { data: preferences } = usePolling(api.preferences, 15000)
-  const { data: capability } = usePolling(api.voiceStatus, 10000)
-  const voiceMode = query.get('voice') === '1'
+  const { data: capability, error: speechError, refresh: refreshSpeech } = usePolling(api.voiceStatus, 10000)
+  const speechAvailable = capability?.stt || capability?.tts
   const [picked, setPicked] = useState<AssistantSelection>()
   const profileId = picked ? picked.profileId : preferences?.profileId
   const profile = options?.profiles.find((item) => item.id === profileId) ??
@@ -539,6 +542,7 @@ export function Assistant() {
       const link = event.target.closest<HTMLAnchorElement>('a[href]')
       if (!link || link.target || link.origin !== window.location.origin) return
       if (link.pathname === location.pathname && link.search === location.search) return
+      if (link.pathname !== location.pathname && isConversationTab(link.pathname) && new URLSearchParams(link.search).get('chat') === id) return
       if (!window.confirm('Du hast einen ungesendeten Entwurf. Diese Ansicht verlassen?')) {
         event.preventDefault()
         event.stopPropagation()
@@ -547,7 +551,7 @@ export function Assistant() {
     window.addEventListener('beforeunload', before)
     document.addEventListener('click', navigate, true)
     return () => { window.removeEventListener('beforeunload', before); document.removeEventListener('click', navigate, true) }
-  }, [draft, location.pathname, location.search])
+  }, [draft, id, location.pathname, location.search])
   const draftFor = (key: string, value: string) => setDrafts((old) => ({ ...old, [key]: value }))
   const update = () => setHistoryUpdate((old) => old + 1)
   const navigate = (next: string) => setQuery({ chat: next })
@@ -589,10 +593,11 @@ export function Assistant() {
       if (reference && referenceDraft?.id === reference) referenceByChat.current.set(next, { resultId: reference, resultVersion: referenceDraft.version })
       initialId.current = null
       const text = draft.trim()
-      draftFor(next, text)
+      draftFor(next, voiceMode ? draft : text)
       draftFor('new', '')
       update()
       if (!selectedRef.current) navigate(next)
+      if (voiceMode) return
       await requestTurn(next, { text })
       draftFor(next, '')
       update()
@@ -632,35 +637,36 @@ export function Assistant() {
     return () => window.removeEventListener('keydown', shortcuts)
   }, [mobile, setQuery])
 
-  const toggleVoice = () => {
-    const next = new URLSearchParams(query)
-    if (voiceMode) next.delete('voice'); else next.set('voice', '1')
-    setQuery(next)
-  }
-  async function beginVoice() {
-    try {
-      const created = await api.createChat(crypto.randomUUID(), mode)
-      draftFor(created.id, draft)
-      update()
-      setQuery({ chat: created.id, voice: '1' })
-    } catch (cause) { setInitialError(cause) }
-  }
-  if ((query.has('node') || query.has('model')) && session.status === 'authenticated' && session.user.role === 'ADMIN') {
+  if (!voiceMode && (query.has('node') || query.has('model')) && session.status === 'authenticated' && session.user.role === 'ADMIN') {
     return <Navigate to={`/admin/playground${location.search}${location.hash}`} replace />
   }
+  const alternateView = workspaceTabLink(voiceMode ? '/assistant' : '/sprache', location)
+  if (!voiceMode && query.get('voice') === '1') return <Navigate to={alternateView} replace />
   const header = <>{historyButton}{mobileHistory}<ModeControls selection={selection} options={options} change={setPicked} /></>
-  const history = <HistoryPanel current={id} update={historyUpdate} close={() => setDrawer(false)} onNew={newChat} />
+  const history = <HistoryPanel current={id} update={historyUpdate} close={() => setDrawer(false)} onNew={newChat} voiceMode={voiceMode} />
   return <div className={`chat-workspace ${showHistory ? 'history-visible' : ''}`}>
     {showHistory && !mobile && <aside className="chat-history" aria-label="Chatverlauf">{history}</aside>}
     {mobile && <Drawer title="Chatverlauf" open={drawer} onClose={() => setDrawer(false)}>{history}</Drawer>}
     {id ? <ChatView key={id} id={id} header={header} draft={draft} setDraft={(value) => draftFor(id, value)} requestTurn={requestTurn}
       fork={(...args) => void fork(...args)} update={update} deleted={() => { update(); newChat(); draftFor(id, '') }}
       busy={busy.includes(id)} enabled={enabled} online={online} selection={selection} capability={capability} preferences={preferences}
-      voiceMode={voiceMode} toggleVoice={toggleVoice} delivered={delivered[id]} startupError={startupError?.id === id ? startupError.error : initialError} /> : legacy ? <LegacyOutput key={legacy} job={legacy} /> :
+      voiceMode={voiceMode} alternateView={alternateView} delivered={delivered[id]} startupError={startupError?.id === id ? startupError.error : initialError} /> : voiceMode ?
+      <section className="chat-main" aria-label="Sprache">
+        <div className="chat-header">{header}</div>
+        <div className="chat-scroll chat-empty voice-dashboard"><div className="chat-welcome">
+          <div className="welcome-mark"><Mic size={27} aria-hidden /></div>
+          <h1>Sprache</h1>
+          <p>Starte einen Sprachdialog oder öffne einen Chat aus dem Verlauf.</p>
+          <button type="button" className="button primary" disabled={!online || !speechAvailable || busy.includes('new')}
+            onClick={() => void start()}>{busy.includes('new') ? 'Sprachdialog wird geöffnet …' : 'Sprachdialog starten'}</button>
+          {!online ? <p role="status">Du bist offline.</p> : speechError ? <ErrorState error={speechError.cause} retry={refreshSpeech} /> :
+            !speechAvailable && <p role="status">{capability ? 'Sprache ist derzeit nicht verfügbar.' : 'Sprachdienste werden geprüft …'}</p>}
+          {initialError !== undefined && <ErrorState error={initialError} />}
+        </div></div>
+      </section> : legacy ? <LegacyOutput key={legacy} job={legacy} /> :
       <section className="chat-main" aria-label="Neuer Chat">
         <div className="chat-header">{header}<div className="chat-heading"><h2>Neuer Chat</h2></div>
-          {(capability?.stt || capability?.tts) && <button type="button" className="button secondary" disabled={!online || busy.includes('new')}
-            onClick={() => void beginVoice()}><Mic size={17} aria-hidden /> Sprachdialog</button>}
+          {speechAvailable && <Link className="button secondary" to={alternateView}><Mic size={17} aria-hidden /> Sprachdialog</Link>}
         </div>
         <div className="chat-scroll chat-empty"><Welcome onPrompt={(value) => draftFor('new', value)} /></div>
         {reference && referenceDraft?.id === reference && <div className="composer-hint">Ergebniskontext · {referenceDraft.title}

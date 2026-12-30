@@ -4,7 +4,7 @@ import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-do
 import { api } from '../api'
 import { useAuth } from '../auth/context'
 import { usePolling } from '../hooks/usePolling'
-import { adminNavigation, rememberWorkspace, userNavigation } from '../navigation'
+import { adminNavigation, isConversationTab, rememberWorkspace, userNavigation, workspaceTabLink } from '../navigation'
 import { Brand } from './Brand'
 import { Drawer } from './Drawer'
 import { ErrorState } from './States'
@@ -15,7 +15,6 @@ export function AppShell({ admin = false }: { admin?: boolean }) {
   const location = useLocation()
   const navigate = useNavigate()
   const [online, setOnline] = useState(navigator.onLine)
-  const { data: voice } = usePolling(api.voiceStatus, 12000)
   useEffect(() => {
     const update = () => setOnline(navigator.onLine)
     window.addEventListener('online', update)
@@ -27,16 +26,14 @@ export function AppShell({ admin = false }: { admin?: boolean }) {
     const keys = (event: KeyboardEvent) => {
       if (!event.altKey || !event.shiftKey || event.ctrlKey || event.metaKey || event.isComposing) return
       if (event.code === 'KeyT') { event.preventDefault(); void navigate('/aufgaben') }
-      if (event.code === 'KeyV' && voice && (voice.stt || voice.tts)) {
+      if (event.code === 'KeyV' && location.pathname !== '/sprache') {
         event.preventDefault()
-        const query = new URLSearchParams(location.pathname === '/assistant' ? location.search : '')
-        query.set('voice', '1')
-        void navigate('/assistant?' + query)
+        void navigate(workspaceTabLink('/sprache', location))
       }
     }
     window.addEventListener('keydown', keys)
     return () => window.removeEventListener('keydown', keys)
-  }, [admin, location.pathname, location.search, navigate, voice])
+  }, [admin, location, navigate])
   const { session, signOut } = useAuth()
   const [menuLocation, setMenuLocation] = useState<string>()
   const [collapsed, setCollapsed] = useState(false)
@@ -60,7 +57,7 @@ export function AppShell({ admin = false }: { admin?: boolean }) {
   }
 
   const nav = <nav aria-label={admin ? 'Administration' : 'Arbeitsplatz'}>
-    {areas.map(({ to, label, icon: Icon }) => <NavLink key={to} to={to} end onClick={closeMenu} title={label} aria-label={label}>
+    {areas.map(({ to, label, icon: Icon }) => <NavLink key={to} to={workspaceTabLink(to, location)} end onClick={closeMenu} title={label} aria-label={label}>
       <Icon size={19} aria-hidden /><span>{label}</span>
     </NavLink>)}
   </nav>
@@ -74,7 +71,7 @@ export function AppShell({ admin = false }: { admin?: boolean }) {
     <button className="button icon-button" type="button" title="Abmelden" aria-label="Abmelden"
       disabled={signingOut} onClick={() => void logout()}><LogOut size={18} aria-hidden /></button>
   </div>
-  const workView = !admin && location.pathname === '/assistant'
+  const workView = !admin && isConversationTab(location.pathname)
 
   return <div className={`app-shell ${admin ? 'admin-shell' : 'user-shell'} ${collapsed ? 'sidebar-collapsed' : ''} ${workView ? 'shell-chat' : ''}`}>
     <a className="skip-link" href="#main">Zum Inhalt</a>
@@ -105,8 +102,8 @@ export function AppShell({ admin = false }: { admin?: boolean }) {
         <Outlet />
       </main>
       {!admin && <nav className="mobile-tabs" aria-label="Schnellnavigation">
-        {userNavigation.slice(0, 2).map(({ to, label, icon: Icon }) =>
-          <NavLink key={to} to={to}><Icon size={20} aria-hidden />{label}</NavLink>)}
+        {userNavigation.slice(0, 3).map(({ to, label, icon: Icon }) =>
+          <NavLink key={to} to={workspaceTabLink(to, location)} end><Icon size={20} aria-hidden />{label}</NavLink>)}
         <NavLink to="/einstellungen"><Settings size={20} aria-hidden />Konto</NavLink>
       </nav>}
     </div>

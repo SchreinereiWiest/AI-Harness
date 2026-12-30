@@ -59,6 +59,7 @@ export default function App() {
       <Route element={<AppShell key="user" />}>
         <Route path="assistant" element={<Assistant />} />
         <Route path="aufgaben" element={<Tasks scope="own" />} />
+        <Route path="sprache" element={<Assistant voiceMode />} />
         <Route path="ergebnisse/:id" element={<Results />} />
         <Route path="einstellungen" element={<Settings />} />
       </Route>

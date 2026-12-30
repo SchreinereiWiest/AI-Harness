@@ -1,8 +1,10 @@
-import { Bot, Cable, Cpu, FlaskConical, Gauge, LayoutDashboard, ListChecks, MessagesSquare, Settings } from 'lucide-react'
+import { Bot, Cable, Cpu, FlaskConical, Gauge, LayoutDashboard, ListChecks, MessagesSquare, Mic, Settings } from 'lucide-react'
+import type { Location } from 'react-router-dom'
 
 export const userNavigation = [
   { to: '/assistant', label: 'Assistant', icon: MessagesSquare },
   { to: '/aufgaben', label: 'Aufgaben', icon: ListChecks },
+  { to: '/sprache', label: 'Sprache', icon: Mic },
   { to: '/einstellungen', label: 'Einstellungen', icon: Settings },
 ]
 
@@ -17,6 +19,17 @@ export const adminNavigation = [
   { to: '/admin/playground', label: 'Playground', icon: FlaskConical },
   { to: '/admin/einstellungen', label: 'Systemeinstellungen', icon: Settings },
 ]
+
+export function isConversationTab(pathname: string) {
+  return /^\/(assistant|sprache)\/?$/i.test(pathname)
+}
+
+export function workspaceTabLink(to: string, from: Pick<Location, 'pathname' | 'search' | 'hash'>) {
+  if (!isConversationTab(to) || !isConversationTab(from.pathname)) return to
+  const query = new URLSearchParams(from.search)
+  query.delete('voice')
+  return { pathname: to, search: query.toString(), hash: from.hash }
+}
 
 const workspaceKey = (userId: string) => `ai-harness.workspace.${userId}`
 
