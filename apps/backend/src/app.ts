@@ -6,6 +6,7 @@ import { requestContext } from './http/middleware.js'
 import { createApiRouter } from './http/router.js'
 import { createCompute } from './modules/compute/index.js'
 import { createAgentGateway } from './modules/agents/gateway.js'
+import { createEnrollment } from './modules/enrollment/router.js'
 import { readAgentsConfig, type AgentConfig } from './modules/agents/config.js'
 
 function application(register: (app: express.Express) => void) {
@@ -29,4 +30,8 @@ export function createApp(
 
 export function createAgentGatewayApp(db: Database, agents: AgentConfig, accepting: () => boolean, stopping: () => boolean) {
   return application((app) => app.use('/api/agent-gateway', createAgentGateway(db, agents, accepting, stopping)))
+}
+
+export function createEnrollmentApp(db: Database, env: NodeJS.ProcessEnv) {
+  return application((app) => app.use('/enrollment', createEnrollment(db, env)))
 }

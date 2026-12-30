@@ -1,9 +1,11 @@
+import { activeAppDeployment } from './registry.js'
+import type { SecurityDb } from '../security/bootstrap.js'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import type { Database } from '../../db/client.js'
 import { ApiError } from '../../http/errors.js'
 import { hasWireOperation, isAppOperation, isCpDraft, operations, profileFor, testOnlyOperation, type AppOperation } from './catalog.js'
-import { appDeployment, type AppDeployment, type AppGrant, type AppTarget } from './deployment.js'
+import { type AppDeployment, type AppGrant, type AppTarget } from './deployment.js'
 
 export const dataClasses = z.enum(['PUBLIC', 'INTERNAL', 'PERSONAL', 'CONFIDENTIAL', 'RESTRICTED', 'SECRET', 'UNKNOWN'])
 export type DataClass = z.infer<typeof dataClasses>
@@ -24,7 +26,7 @@ const version = z.strictObject({
 type Binding = z.infer<typeof version>
 const bindingMap = z.record(z.string().refine(isAppOperation), version)
 export type AppBindings = Record<string, Binding>
-export type IntegrationDb = Pick<Database, 'appIntegration' | 'user'>
+export type IntegrationDb = Pick<Database, 'appIntegration' | 'user'> & Partial<Pick<SecurityDb, 'securityInstallation' | 'serviceIdentity' | 'serviceGrant'>>
 const denied = () => new ApiError(403, 'APP_POLICY_DENIED', 'The requested application operation is not available in this context.')
 
 function bindingHash(grant: AppGrant, target?: AppTarget) {
@@ -53,7 +55,8 @@ function permits(name: AppOperation, mode: string, scopes: string[], status: str
 }
 
 export async function effectiveBindings(db: IntegrationDb, ownerId: string, requestedProfile: string,
-  deployment = appDeployment()): Promise<AppBindings> {
+  deployment?: AppDeployment): Promise<AppBindings> {
+  deployment ??= await activeAppDeployment(db)
   const grants = deployment.grants.filter(grant => grant.ownerId === ownerId)
   if (!grants.length || !await db.user.findUnique({ where: { id: ownerId }, select: { id: true } })) return {}
   const rows = await db.appIntegration.findMany({
@@ -83,10 +86,11 @@ export function runBindings(raw: unknown) {
 }
 
 export async function authorizeOperation(db: IntegrationDb, actorId: string, rawBindings: unknown, name: AppOperation,
-  input: Record<string, unknown> | null, deployment = appDeployment(), derived?: { field: string; id: string }) {
+  input: Record<string, unknown> | null, deployment?: AppDeployment, derived?: { field: string; id: string }) {
   const binding = runBindings(rawBindings)[name]
   if (!binding) throw denied()
   const operation = operations[name]
+  deployment ??= await activeAppDeployment(db)
   const [row, actor] = await Promise.all([
     db.appIntegration.findUnique({ where: { id: binding.integrationId } }),
     db.user.findUnique({ where: { id: actorId }, select: { id: true } }),
@@ -107,7 +111,7 @@ export async function mayReadAppRun(db: IntegrationDb, owner: string, rawBinding
   try {
     const names = Object.keys(runBindings(rawBindings)).filter(isAppOperation)
     if (!names.length) return true
-    const deployment = appDeployment()
+    const deployment = await activeAppDeployment(db)
     for (const name of names) await authorizeOperation(db, owner, rawBindings, name, null, deployment)
     return true
   } catch {

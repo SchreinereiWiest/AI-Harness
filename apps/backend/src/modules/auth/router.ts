@@ -89,5 +89,17 @@ export function createAuth(config: Config, repository: AuthRepository) {
     res.clearCookie(cookieName, cookie).status(204).end()
   })
 
-  return { router, requireSession, requireRole, sendSession, resolveSession }
+  const requirePassword: RequestHandler = async (req, res, next) => {
+    const input = passwordSchema.safeParse(req.body?.password)
+    if (!input.success) throw new ApiError(403, 'REAUTH_REQUIRED', 'Confirm the account password.')
+    const account = await repository.findAccount(res.locals.user!.email)
+    if (!await verifyPassword(input.data, account?.passwordHash) || account?.role !== 'ADMIN') {
+      throw new ApiError(403, 'REAUTH_REQUIRED', 'Confirm the account password.')
+    }
+    const { password: _password, ...body } = req.body as Record<string, unknown>
+    req.body = body
+    next()
+  }
+
+  return { router, requireSession, requireRole, sendSession, resolveSession, requirePassword, limitLogin }
 }

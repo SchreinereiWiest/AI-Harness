@@ -19,16 +19,22 @@ const target = z.strictObject({
   requestsPerMinute: z.number().int().min(1).max(120).default(30),
   cp: account.optional(),
 })
-const grant = z.strictObject({
+export const grantSchema = z.strictObject({
   integrationId: z.uuid(), ownerId: z.uuid(),
   subject: z.string().min(1).max(120), externalActorId: z.uuid().optional(), tenant: z.string().min(1).max(120),
   scopes: z.array(z.string().max(64)).min(1).max(16),
   resources: z.array(z.union([z.uuid(), entityId])).max(64).default([]),
   mock: z.boolean().default(false),
 })
-const config = z.strictObject({ targets: z.array(target).max(32), grants: z.array(grant).max(512) })
-export type AppTarget = z.infer<typeof target>
-export type AppGrant = z.infer<typeof grant>
+const config = z.strictObject({ targets: z.array(target).max(32), grants: z.array(grantSchema).max(512) })
+export const managedAppConfig = target.omit({ id: true, url: true, network: true, addresses: true, tokenEnv: true, caEnv: true, cp: true })
+  .extend({ cp: account.omit({ keyEnv: true }).optional(), pinnedAddresses: target.shape.addresses, clientTls: z.boolean().default(false) })
+export type AppTarget = Omit<z.infer<typeof target>, 'tokenEnv' | 'cp'> & {
+  tokenEnv?: string
+  cp?: z.infer<typeof managedAppConfig>['cp'] & { keyEnv?: string }
+  managed?: { id: string; revision: number; zone: string; trust: boolean; clientTls?: boolean }
+}
+export type AppGrant = z.infer<typeof grantSchema> & { revision?: number }
 const clusterService = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.svc(?:\.cluster\.local)?$/
 
 export function privateAddress(address: string) {
@@ -71,4 +77,4 @@ export function appDeployment(env: NodeJS.ProcessEnv = process.env) {
   }
 }
 
-export type AppDeployment = ReturnType<typeof appDeployment>
+export type AppDeployment = { targets: AppTarget[]; grants: AppGrant[] }

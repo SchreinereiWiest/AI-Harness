@@ -1,3 +1,4 @@
+import type { X509Certificate } from 'node:crypto'
 import { BlockList, isIP } from 'node:net'
 import { z } from 'zod'
 
@@ -63,7 +64,13 @@ function deniedList(additional: string[]) {
   return lists
 }
 
-export function createTargetPolicy(raw: unknown, additionalDenied: string[], env: NodeJS.ProcessEnv) {
+type ManagedTarget = NonNullable<ReturnType<typeof parseBaseUrl>> & {
+  token?: string; permits: (address: string) => boolean; caFile?: string; verify: (certificate: X509Certificate) => boolean
+}
+type ManagedLookup = (service: TargetService, value: string, probeId?: string, resolveSecret?: boolean) =>
+  Promise<{ owned: boolean; available?: boolean; key?: string; target?: ManagedTarget }>
+
+export function createTargetPolicy(raw: unknown, additionalDenied: string[], env: NodeJS.ProcessEnv, managed?: ManagedLookup) {
   const denied = deniedList(additionalDenied)
   const rules = new Map<string, { addresses: BlockList; token?: string; residency?: { inventoryUrl: string; version: string } }>()
 
@@ -123,6 +130,18 @@ export function createTargetPolicy(raw: unknown, additionalDenied: string[], env
       return ruleFor(service, value)?.key ?? null
     },
     ruleFor,
+    async approvedEndpoint(service: TargetService, value: string) {
+      const match = await managed?.(service, value, undefined, false)
+      if (match?.owned) return match.available ? match.key ?? null : null
+      return ruleFor(service, value)?.key ?? null
+    },
+    async connectionTarget(service: TargetService, value: string) {
+      const match = await managed?.(service, value)
+      if (match?.owned) return match.target?.caFile ? match.target : null
+      const target = ruleFor(service, value)
+      return target && { ...target, permits: (address: string) => permitsAddress(address) && target.addresses.check(address, ipType(address)),
+        caFile: undefined, verify: undefined }
+    },
     ollamaResidency(inferenceUrl: string, inventoryUrl: string) {
       const residency = ruleFor('inference', inferenceUrl)?.residency
       return residency?.inventoryUrl === ruleFor('ollama', inventoryUrl)?.key ? residency : undefined

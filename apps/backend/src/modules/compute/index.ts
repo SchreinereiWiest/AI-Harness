@@ -6,7 +6,7 @@ import { readComputeConfig } from './config.js'
 import { createComputeMonitor } from './monitor.js'
 import { createRegistry } from './registry.js'
 
-export function createCompute(db: Database, config = readComputeConfig()) {
+export function createCompute(db: Database, config = readComputeConfig(process.env, db)) {
   const registry = createRegistry(db, config.policy)
   const client = createTargetClient(config.policy, config.COMPUTE_TIMEOUT_MS)
   const monitor = createComputeMonitor(registry.list, createOllamaAdapter(client), createNvidiaAdapter(client), config)

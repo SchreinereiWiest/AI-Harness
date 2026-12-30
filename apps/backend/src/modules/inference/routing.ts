@@ -24,13 +24,12 @@ type AdmissionState = {
 }
 
 export async function snapshots(compute: ComputeModule, refreshResidency = false): Promise<Snapshot[]> {
-  const render = renderDeployment(compute)
-  const multimodal = multimodalDeployment(compute)
-  return (await compute.registry.list()).map((node) => {
+  const [render, multimodal] = await Promise.all([renderDeployment(compute), multimodalDeployment(compute)])
+  return Promise.all((await compute.registry.list()).map(async (node) => {
     const managed = inferenceConfiguration(node).residency.mode === 'BOUNDED_TTL'
     if (refreshResidency && managed && node.inferenceEnabled && !node.inferenceDrain) compute.monitor.check(node, 1000)
     return {
-      node, inferenceAllowed: Boolean(node.inferenceUrl && compute.policy.approvedUrl('inference', node.inferenceUrl)),
+      node, inferenceAllowed: Boolean(node.inferenceUrl && await compute.policy.approvedEndpoint('inference', node.inferenceUrl)),
       ...(managed && node.inferenceUrl ? {
         residencyVersion: compute.policy.ollamaResidency(node.inferenceUrl, node.ollamaUrl)?.version,
         observation: compute.monitor.inferenceObservation(node),
@@ -39,7 +38,7 @@ export async function snapshots(compute: ComputeModule, refreshResidency = false
       multimodal: multimodal?.nodeId === node.id ? multimodal : undefined,
       status: compute.monitor.nodeStatus(node), inventory: compute.monitor.models(node),
     }
-  })
+  }))
 }
 
 function fresh(check: ComputeNodeStatus['ollama']) {

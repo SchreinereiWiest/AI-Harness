@@ -41,3 +41,5 @@ Der Browser spricht mit Harness über eine gemeinsame HTTPS-Origin. Der Worker s
 Die Beispieladressen und `.test`-Namen sind Platzhalter. Für ACME einen gültigen Standort-DNS-Namen verwenden. Credentials, CA-Dateien, private Schlüssel und unverschlüsselte Secret-Manifeste in der Secret-Verwaltung oder geschützten Verzeichnissen außerhalb der Checkouts ablegen.
 
 - [M5-Anwendungsintegration und Abnahmestand](m5-applications.md)
+
+- [Security Center, private PKI und dynamische Dienste](security-control-plane.md)

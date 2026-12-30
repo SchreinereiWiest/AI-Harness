@@ -1,3 +1,6 @@
+import { X509Certificate } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { checkServerIdentity } from 'node:tls'
 import { privateAddress } from '../../modules/integrations/deployment.js'
 import { Resolver } from 'node:dns/promises'
 import { request as httpRequest, type IncomingMessage } from 'node:http'
@@ -61,6 +64,7 @@ export type InferenceOperation = 'chat' | 'embed'
 type BodyReader<T> = (body: AsyncIterable<Buffer>) => Promise<T>
 type RequestBudget = { total: number; connect?: number; idle?: number; header?: number }
 export const runtimeId = /^[A-Za-z0-9_-]{1,128}$/
+export type ToolManifest = object[] | { version: 2; payload: string; signature: string }
 type HermesOperation = 'models' | 'capabilities' | 'toolsets' | 'submit' | 'status' | 'events' | 'stop' | 'cancel'
 type ExchangeOptions = { statuses: number[]; bridge?: boolean; contentType?: string; headers?: Record<string, string>; sse?: boolean; localOnly?: boolean }
 
@@ -70,7 +74,7 @@ export function createTargetClient(policy: TargetPolicy, timeoutMs: number, reso
     budget: RequestBudget, limit: number, consume: BodyReader<T>, body?: string | Buffer, dispatched?: () => void,
     options: ExchangeOptions = { statuses: [200] },
   ) {
-    const target = policy.ruleFor(service, baseUrl)
+    const target = await policy.connectionTarget(service, baseUrl)
     if (!target || ((service === 'inference' || service === 'hermes' || service === 'speech' || service === 'comfy' || service === 'multimodal') && (target.url.protocol !== 'https:' || !target.token))) {
       throw new RemoteFailure('blocked')
     }
@@ -84,7 +88,7 @@ export function createTargetClient(policy: TargetPolicy, timeoutMs: number, reso
       const addresses = isIP(target.hostname) ? [target.hostname] : await resolve(target.hostname, signal)
       signal.throwIfAborted()
       if (addresses.length === 0) throw new RemoteFailure('unreachable')
-      if (!addresses.every((address) => policy.permitsAddress(address, target.addresses) && (!options.localOnly || privateAddress(address)))) {
+      if (!addresses.every((address) => target.permits(address) && (!options.localOnly || privateAddress(address)))) {
         throw new RemoteFailure('blocked')
       }
 
@@ -100,6 +104,11 @@ export function createTargetClient(policy: TargetPolicy, timeoutMs: number, reso
           method: body === undefined ? 'GET' : 'POST',
           servername: tls && !isIP(target.hostname) ? target.hostname : undefined,
           rejectUnauthorized: true,
+          ...(target.caFile ? { ca: readFileSync(target.caFile), checkServerIdentity: (host, presented) => {
+            const error = checkServerIdentity(host, presented)
+            if (error) return error
+            if (!target.verify?.(new X509Certificate(presented.raw))) return new RemoteFailure('blocked')
+          } } : {}),
           agent: false,
           signal,
           headers: {
@@ -159,6 +168,12 @@ export function createTargetClient(policy: TargetPolicy, timeoutMs: number, reso
   }
 
   return {
+    async inferenceHealth(baseUrl: string, signal: AbortSignal) {
+      return (await exchange('inference', baseUrl, '/api/version', signal, { total: timeoutMs }, 8192, decodeBody)).value
+    },
+    async multimodalHealth(baseUrl: string, signal: AbortSignal) {
+      return (await exchange('multimodal', baseUrl, '/health', signal, { total: timeoutMs }, 8192, decodeBody)).value
+    },
     async multimodal<T>(baseUrl: string, value: object, signal: AbortSignal, consume: BodyReader<T>, dispatched: () => void) {
       const body = JSON.stringify(value)
       if (Buffer.byteLength(body) > 6 * 1024 * 1024) throw new RemoteFailure('blocked')
@@ -211,7 +226,7 @@ export function createTargetClient(policy: TargetPolicy, timeoutMs: number, reso
           headers: operation === 'stt' ? { 'Content-Type': 'audio/wav' } : operation === 'tts' ? { Accept: 'audio/wav' } : undefined })
     },
     hermes<T>(baseUrl: string, operation: HermesOperation, signal: AbortSignal, consume: BodyReader<T>,
-      options: { id?: string; cursor?: string; submit?: { input: string; key: string; delegation: string; instructions?: string; manifest?: object[] } } = {},
+      options: { id?: string; cursor?: string; submit?: { input: string; key: string; delegation: string; instructions?: string; manifest?: ToolManifest } } = {},
     ) {
       let path: string
       let body: string | undefined
@@ -230,9 +245,10 @@ export function createTargetClient(policy: TargetPolicy, timeoutMs: number, reso
           path = '/v1/runs'
           const { input, instructions, manifest } = options.submit
           if (instructions && (instructions.length > 4096 || Buffer.byteLength(instructions) > 8192)) throw new RemoteFailure('blocked')
-          if (manifest && (manifest.length > 8 || Buffer.byteLength(JSON.stringify(manifest)) > 12288)) throw new RemoteFailure('blocked')
+          if (Array.isArray(manifest) && (manifest.length > 8 || Buffer.byteLength(JSON.stringify(manifest)) > 12288) ||
+              manifest && !Array.isArray(manifest) && (manifest.payload.length > 23500 || manifest.signature.length !== 86)) throw new RemoteFailure('blocked')
           body = JSON.stringify({ input, ...(instructions ? { instructions } : {}),
-            ...(manifest ? { tool_manifest: { version: 1, tools: manifest } } : {}) })
+            ...(manifest ? { tool_manifest: Array.isArray(manifest) ? { version: 1, tools: manifest } : manifest } : {}) })
           headers['Idempotency-Key'] = options.submit.key
           headers['X-Harness-Delegation'] = options.submit.delegation
           statuses = [202, 409, 429]

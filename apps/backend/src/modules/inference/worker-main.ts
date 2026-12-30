@@ -15,14 +15,15 @@ import { readInferenceConfig } from './validation.js'
 import { createWorker } from './worker.js'
 import { createHermes } from '../../adapters/compute/hermes.js'
 import { readAgentsConfig } from '../agents/config.js'
+import { agentPool } from '../agents/pool.js'
 import { createAgentWorker } from '../agents/worker.js'
 
 function start() {
   loadEnv()
   const databaseUrl = readDatabaseUrl()
   const config = readInferenceConfig()
-  const monitoring = readComputeConfig()
   const db = createDatabase(databaseUrl)
+  const monitoring = readComputeConfig(process.env, db)
   const files = createFileStore(db)
   const cleanup = setInterval(() => { void files.expire().catch(() => log('error', 'artifact_cleanup_failed')) }, 60000).unref()
   const compute = createCompute(db, monitoring)
@@ -31,8 +32,8 @@ function start() {
   const worker = createWorker(jobs, compute, createOllamaInference(client, config,
     (ref, owner) => files.read(ref.id, owner, ref.revision, ref.sha256)), config, createRenderExecutor(compute, db, client), createMultimodalExecutor(compute, db, client), id => assertAppComputeLease(db, id))
   const agents = readAgentsConfig(monitoring.policy)
-  const orchestration = createAgentWorker(db, agents, agents && createHermes(client, agents.url),
-    jobs, config.INFERENCE_RETENTION_HOURS)
+  const orchestration = createAgentWorker(db, agents, agents && !agents.pool ? createHermes(client, agents.url) : null,
+    jobs, config.INFERENCE_RETENTION_HOURS, agents?.pool ? agentPool(db, client, agents) : undefined)
   const app = express()
   app.disable('x-powered-by')
   let stopping = false

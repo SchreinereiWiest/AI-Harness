@@ -14,6 +14,7 @@ const configuration = z.object({
     .transform(Number).pipe(z.number().max(65535)),
   AGENT_GATEWAY_TLS_CERT_FILE: file,
   AGENT_GATEWAY_TLS_KEY_FILE: file,
+  AGENT_GATEWAY_CLIENT_CA_FILE: file.optional(),
 })
 
 export function readGatewayTlsConfig(apiPort: number, env: NodeJS.ProcessEnv = process.env) {
@@ -27,7 +28,9 @@ export function readGatewayTlsConfig(apiPort: number, env: NodeJS.ProcessEnv = p
   const keyFile = parsed.data.AGENT_GATEWAY_TLS_KEY_FILE
   if (port === apiPort) throw new Error('Invalid or missing configuration: AGENT_GATEWAY_TLS_PORT must differ from PORT')
   if (certFile === keyFile) throw new Error('Invalid or missing configuration: AGENT_GATEWAY_TLS_CERT_FILE and AGENT_GATEWAY_TLS_KEY_FILE must differ')
-  return { host: parsed.data.AGENT_GATEWAY_TLS_HOST, port, certFile, keyFile }
+  const clientCaFile = env.AGENT_RUNTIME_POOL === '1' ? parsed.data.AGENT_GATEWAY_CLIENT_CA_FILE : undefined
+  if (env.AGENT_RUNTIME_POOL === '1' && !clientCaFile) throw new Error('Invalid or missing configuration: AGENT_GATEWAY_CLIENT_CA_FILE')
+  return { host: parsed.data.AGENT_GATEWAY_TLS_HOST, port, certFile, keyFile, clientCaFile }
 }
 
 export type GatewayTlsConfig = ReturnType<typeof readGatewayTlsConfig>
@@ -45,8 +48,10 @@ const tlsOptions = { minVersion: 'TLSv1.2' as const }
 async function loadMaterial(config: GatewayTlsConfig, now: () => number) {
   let cert: Buffer
   let key: Buffer
+  let ca: Buffer | undefined
   try {
-    [cert, key] = await Promise.all([readFile(config.certFile), readFile(config.keyFile)])
+    [cert, key, ca] = await Promise.all([readFile(config.certFile), readFile(config.keyFile),
+      config.clientCaFile ? readFile(config.clientCaFile) : undefined])
   } catch {
     throw new GatewayTlsError('files_unavailable')
   }
@@ -81,7 +86,8 @@ async function loadMaterial(config: GatewayTlsConfig, now: () => number) {
       throw new GatewayTlsError('chain_invalid')
     }
   }
-  return { cert, key, validFrom, expiresAt, fingerprint: createHash('sha256').update(cert).digest('hex') }
+  return { cert, key, ca, validFrom, expiresAt,
+    fingerprint: createHash('sha256').update(cert).update(ca ?? Buffer.alloc(0)).digest('hex') }
 }
 
 // Dateipfade werden bei jedem Durchgang erneut geöffnet. Damit folgt der Reload dem atomaren Secret-Wechsel.
@@ -93,7 +99,7 @@ export async function createGatewayTlsServer(config: GatewayTlsConfig, listener:
   let server: ReturnType<typeof createServer>
   try {
     server = createServer({
-      ...tlsOptions, cert: initial.cert, key: initial.key,
+      ...tlsOptions, cert: initial.cert, key: initial.key, ...(initial.ca ? { ca: initial.ca, requestCert: true, rejectUnauthorized: true } : {}),
       handshakeTimeout: 10_000, headersTimeout: 10_000, requestTimeout: 20_000,
       connectionsCheckingInterval: 1000, keepAliveTimeout: 5000, maxHeaderSize: 16 * 1024,
     }, listener)
@@ -124,7 +130,7 @@ export async function createGatewayTlsServer(config: GatewayTlsConfig, listener:
       const candidate = await loadMaterial(config, now)
       if (stopped) return
       if (candidate.fingerprint !== active.fingerprint) {
-        server.setSecureContext({ ...tlsOptions, cert: candidate.cert, key: candidate.key })
+        server.setSecureContext({ ...tlsOptions, cert: candidate.cert, key: candidate.key, ca: candidate.ca })
         active = current(candidate)
         expired = false
         log('info', 'agent_gateway_tls_reloaded')

@@ -210,6 +210,9 @@ export function TaskInspector({ detail, open, scope, close, refresh, now }: { de
       </li>)}</ol>
     </> : <>
       {own && detail.run.text && <details className="inspector-section"><summary>Antwort anzeigen</summary><Markdown text={detail.run.text} /></details>}
+      {scope === 'global' && detail.run.runtimeNodeId && <dl className="inspector-facts">
+        <div><dt>Agent-Node</dt><dd>{detail.run.runtimeNodeId}</dd></div>
+      </dl>}
       {detail.run.runtime && <dl className="inspector-facts">
         {scope === 'global' && <><div><dt>Runtime</dt><dd>{detail.run.runtime.provider ?? 'N/A'}</dd></div>
           <div><dt>Modell</dt><dd>{detail.run.runtime.model ?? 'N/A'}</dd></div></>}

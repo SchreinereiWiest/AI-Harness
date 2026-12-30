@@ -132,12 +132,13 @@ class Settings:
     ca: Path
     text_approved: bool
     tools_approved: bool
+    manifest_key: Path | None = None
 
     @classmethod
     def load(cls, path):
         data = strict_json(path.read_bytes())
-        expected = set(cls.__dataclass_fields__)
-        if not isinstance(data, dict) or set(data) != expected:
+        expected = set(cls.__dataclass_fields__) - {"manifest_key"}
+        if not isinstance(data, dict) or not expected <= set(data) <= expected | {"manifest_key"}:
             raise ValueError("invalid adapter configuration")
         parsed = urlsplit(data["gateway_url"])
         if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or
@@ -170,6 +171,10 @@ class Settings:
             data[key] = Path(data[key])
             if not data[key].is_absolute():
                 raise ValueError("invalid path")
+        if data.get("manifest_key") is not None:
+            data["manifest_key"] = Path(data["manifest_key"])
+            if not data["manifest_key"].is_absolute() or not data["manifest_key"].is_file():
+                raise ValueError("invalid manifest verification key")
         return cls(**data)
 
     def tls(self):

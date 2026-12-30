@@ -1,7 +1,7 @@
 import type {
   ApiErrorResponse, ApplicationIntegrations, ApplicationIntegration, ApplicationIntegrationInput, ComputeNodeStatus, HealthResponse, LoginInput, NodeConfiguration, NodeInput,
   NodeModels, ReadinessResponse, SessionResponse, InferenceOption, InferenceOverview, InferenceRequest, JobView, JobResult,
-  AgentDefinitionView, AgentRunView, AgentSessionView, ChatCapability, ChatMode, ChatTurn, ConversationSnapshot,
+  SecuritySnapshot, ServiceIdentityView, AgentDefinitionView, AgentRunView, AgentSessionView, ChatCapability, ChatMode, ChatTurn, ConversationSnapshot,
   ConversationSummary, Page, TaskCounts, TaskDetail, TaskScope, TaskSummary,
   Artifact, ArtifactContent, AssistantOptions, AssistantProfile, ChatSubmission, Notice, SpeechTranscript, VoiceStatus, WorkspacePreferences,
 } from '@ai-harness/shared'
@@ -62,6 +62,13 @@ function payload(method: 'POST' | 'PUT' | 'PATCH', input: object, key?: string):
 const chat = (id: string) => `/conversations/${encodeURIComponent(id)}`
 
 export const api = {
+  security: (signal?: AbortSignal, after?: string) =>
+    request<SecuritySnapshot>('/security' + (after ? '?after=' + encodeURIComponent(after) : ''), { signal }),
+  createService: (input: object) => request<ServiceIdentityView>('/security/services', payload('POST', input)),
+  changeService: <T,>(id: string, operation: string, input: object, method: 'PUT' | 'POST' = 'POST') =>
+    request<T>('/security/services/' + encodeURIComponent(id) + '/' + operation, payload(method, input)),
+  changeSecurity: <T,>(path: string, input: object, method: 'PUT' | 'POST' = 'POST') =>
+    request<T>('/security/' + path, payload(method, input)),
   applicationIntegrations: (signal: AbortSignal) => request<ApplicationIntegrations>('/integrations', { signal }),
   applicationFeatures: (signal: AbortSignal) => request<{ type: string; profile: string; tools: string[] }[]>('/integrations/features', { signal }),
   saveApplication: (id: string, value: ApplicationIntegrationInput) =>

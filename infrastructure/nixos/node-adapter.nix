@@ -34,6 +34,7 @@ let
         tool_calls = cfg.toolCalls;
         text_approved = cfg.textApproved;
         tools_approved = cfg.toolsApproved;
+        manifest_key = cfg.manifestKeyFile;
       }
     );
   packageCommand = lib.getExe cfg.package;
@@ -213,6 +214,30 @@ in
         lib.types.enum [
           "demo_status"
           "demo_draft"
+          "cp_daily_briefing"
+          "cp_project_status"
+          "cp_customer_search"
+          "cp_own_tasks"
+          "cp_team_tasks"
+          "cp_own_calendar"
+          "cp_company_calendar"
+          "cp_projects"
+          "cp_customer_draft"
+          "cp_project_draft"
+          "cp_task_draft"
+          "cp_measurement_draft"
+          "cp_project_commit"
+          "design_search"
+          "design_tags"
+          "design_image"
+          "design_similar"
+          "design_briefing"
+          "design_import_prepare"
+          "design_import_review"
+          "home_state"
+          "home_forecast"
+          "home_light_draft"
+          "home_light_set"
         ]
       );
       default = [ ];
@@ -220,6 +245,10 @@ in
     textApproved = lib.mkOption {
       type = lib.types.bool;
       default = false;
+    };
+    manifestKeyFile = lib.mkOption {
+      type = lib.types.nullOr localPath;
+      default = null;
     };
     toolsApproved = lib.mkOption {
       type = lib.types.bool;

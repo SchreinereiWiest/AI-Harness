@@ -1,3 +1,7 @@
+import { X509Certificate } from 'node:crypto'
+import { runtimeCandidates } from './pool.js'
+import { certFingerprint } from '../security/pki.js'
+import { vault } from '../security/credentials.js'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as wait } from 'node:timers/promises'
 import { TLSSocket } from 'node:tls'
@@ -16,7 +20,8 @@ import { active, absent, audit, fingerprint, locked, runDetails, type Run, type 
 import { isAppOperation, isCpDraft, operations, type AppOperation } from '../integrations/catalog.js'
 import { assertVisionInput } from '../inference/vision.js'
 import { createConnectors } from '../integrations/connectors.js'
-import { appDeployment } from '../integrations/deployment.js'
+import { managedAppSecrets, managedAppDelegation } from '../integrations/registry.js'
+import { createAppTransport } from '../integrations/transport.js'
 import { authorizeOperation, runBindings } from '../integrations/policy.js'
 import { isTool, tools, toolsForRun, toolResult, toolSchema } from './tool-catalog.js'
 
@@ -75,14 +80,32 @@ export function createAgentGateway(db: Database, config: AgentConfig, accepting:
   const jobs = createJobStore(db, readInferenceConfig())
   let callbacks = 0
   let appCalls = 0
-  const connectors = createConnectors()
+  const connectors = createConnectors(createAppTransport(process.env, undefined, managedAppSecrets(db)), managedAppDelegation(db))
 
-  async function authorized(runId: string, token: string | undefined, requestId: string, tx: Pick<Database, 'agentRun'>) {
+  async function authorized(req: Request, runId: string, token: string | undefined, requestId: string, tx: Pick<Database,
+    'agentRun' | 'serviceIdentity' | 'serviceCertificate' | 'securityInstallation' | 'serviceCredential' | 'serviceExchange' | 'serviceGrant' | 'securityAudit'>) {
     const row = await tx.agentRun.findUnique({ where: { id: runId }, include: runDetails })
+    const runtime = config.pool && row ? (await runtimeCandidates(tx)).find(item => item.id === row.runtimeServiceId &&
+      item.revision === row.runtimeRevision && item.epoch === row.runtimeEpoch) : undefined
+    if (config.pool) {
+      if (!runtime || !(req.socket instanceof TLSSocket) || !req.socket.authorized) throw denied(requestId, 'tls')
+      const certificate = req.socket.getPeerCertificate()
+      if (!certificate.raw) throw denied(requestId, 'tls')
+      const now = new Date()
+      const current = await tx.serviceCertificate.findFirst({ where: {
+        fingerprint: certFingerprint(new X509Certificate(certificate.raw)), role: 'GATEWAY_CLIENT', expiresAt: { gt: now },
+        epoch: runtime.epoch, service: { kind: 'NODE', nodeId: runtime.nodeId, state: 'ACTIVE' },
+        OR: [{ state: 'CURRENT' }, { state: 'PREVIOUS', retireAt: { gt: now } }],
+      } })
+      if (!current) throw denied(requestId, 'tls')
+      const material = await vault(tx).material(runtime.id, runtime.revision, ['GATEWAY_BEARER']).catch(() => null)
+      const bearer = material?.get('GATEWAY_BEARER')
+      if (!bearer || !equalSecret(header(req, 'authorization'), 'Bearer ' + bearer)) throw denied(requestId, 'bearer')
+    }
     if (!row || !row.session.agent.enabled || row.agentVersion !== row.session.agent.version ||
         row.profile !== config.signature || !row.dispatchAt || row.deadline <= new Date() ||
         !active.includes(row.status) || row.status === 'CANCEL_REQUESTED' ||
-        !equalSecret(token, delegation(config, row.id, row.session.ownerId, row.deadline))) throw denied(requestId, 'delegation')
+        !equalSecret(token, delegation(config, row.id, row.session.ownerId, row.deadline, runtime))) throw denied(requestId, 'delegation')
     return row
   }
 
@@ -91,7 +114,9 @@ export function createAgentGateway(db: Database, config: AgentConfig, accepting:
     // Eine TCP-Weiterleitung ändert weder diesen TLS-Socket noch die S2S-Identität.
     if (!(req.socket instanceof TLSSocket) || !req.socket.encrypted) throw denied(requestId, 'tls')
     if (req.headersDistinct.origin || req.headersDistinct.cookie) throw denied(requestId, 'browser')
-    if (!equalSecret(header(req, 'authorization'), 'Bearer ' + config.gatewayToken)) throw denied(requestId, 'bearer')
+    if (config.pool && !req.socket.authorized) throw denied(requestId, 'tls')
+    if (config.pool && !/^Bearer [a-f0-9]{64}$/.test(header(req, 'authorization') ?? '')) throw denied(requestId, 'bearer')
+    if (!config.pool && !equalSecret(header(req, 'authorization'), 'Bearer ' + config.gatewayToken)) throw denied(requestId, 'bearer')
     if (!accepting()) throw unavailable()
     next()
   }
@@ -117,7 +142,7 @@ export function createAgentGateway(db: Database, config: AgentConfig, accepting:
     res.on('close', () => abort.abort())
     try {
       const job = await locked(db, async (tx) => {
-        const run = await authorized(runId.data, callbackToken, requestId, tx)
+        const run = await authorized(req, runId.data, callbackToken, requestId, tx)
         const runTools = toolsForRun(config.tools, run.appBindings)
         if (data.tools.some(({ function: tool }) => !isTool(tool.name) || !runTools.includes(tool.name))) throw denied(requestId, 'policy')
         for (const name of runTools) if (isAppOperation(name)) {
@@ -215,9 +240,9 @@ export function createAgentGateway(db: Database, config: AgentConfig, accepting:
       while (!res.destroyed) {
         if (stopping()) throw unavailable()
         if (row.status !== 'SUCCEEDED' && terminal(row.status)) throw modelFailure(row.reason)
-        await authorized(runId.data, callbackToken, requestId, db)
+        await authorized(req, runId.data, callbackToken, requestId, db)
         if (row.status === 'SUCCEEDED') {
-          const current = await authorized(runId.data, callbackToken, requestId, db)
+          const current = await authorized(req, runId.data, callbackToken, requestId, db)
           for (const name of toolsForRun(config.tools, current.appBindings)) if (isAppOperation(name)) {
             await authorizeOperation(db, current.session.ownerId, current.appBindings, name, null)
           }
@@ -315,11 +340,10 @@ export function createAgentGateway(db: Database, config: AgentConfig, accepting:
     const tool = operations[name]
     const parsed = tool.input.safeParse(req.body)
     if (!parsed.success) throw invalid()
-    const deployment = appDeployment()
     const hash = fingerprint([name, tool.version, parsed.data])
     const decision = await locked(db, async tx => {
-      const run = await authorized(runId, token, requestId, tx)
-      const access = await authorizeOperation(tx, run.session.ownerId, run.appBindings, name, parsed.data, deployment, derivedResource(run, name, parsed.data))
+      const run = await authorized(req, runId, token, requestId, tx)
+      const access = await authorizeOperation(tx, run.session.ownerId, run.appBindings, name, parsed.data, undefined, derivedResource(run, name, parsed.data))
       await authorizeDesignArtifact(tx, run, name, parsed.data, requestId)
       const previous = run.steps.find(step => step.key === 'tool:' + key)
       if (previous) {
@@ -395,7 +419,7 @@ export function createAgentGateway(db: Database, config: AgentConfig, accepting:
         AbortSignal.any([controller.signal, deadline]), access.target, approved)
       if (Buffer.byteLength(JSON.stringify(output)) > 16_384) throw new ApiError(502, 'APP_OUTPUT_LIMIT', 'The application result exceeded its limit.')
       await locked(db, async tx => {
-        const current = await authorized(runId, token, requestId, tx)
+        const current = await authorized(req, runId, token, requestId, tx)
         await authorizeOperation(tx, current.session.ownerId, current.appBindings, name, parsed.data, undefined,
           derivedResource(current, name, parsed.data))
         await authorizeDesignArtifact(tx, current, name, parsed.data, requestId)
@@ -445,7 +469,7 @@ export function createAgentGateway(db: Database, config: AgentConfig, accepting:
     if (!parsed.success) throw invalid()
     const hash = fingerprint([name, tool.version, parsed.data])
     const result = await locked(db, async (tx) => {
-      const run = await authorized(runId.data, header(req, 'x-harness-delegation'), requestId, tx)
+      const run = await authorized(req, runId.data, header(req, 'x-harness-delegation'), requestId, tx)
       if (!toolsForRun(config.tools, run.appBindings).includes(name)) throw denied(requestId, 'policy')
       const owner = await tx.user.findUniqueOrThrow({ where: { id: run.session.ownerId }, select: { role: true } })
       if (!tool.roles.includes(owner.role) || !tool.agents.includes(run.session.agentId)) throw denied(requestId, 'policy')

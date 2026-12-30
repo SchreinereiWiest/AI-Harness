@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import hashlib
 from dataclasses import asdict, replace
 import fcntl
 import json
@@ -16,7 +18,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from harness_node_adapter import BRIDGE_PIN
 from harness_node_adapter.adapter import Ledger, RunAdapter
-from harness_node_adapter.gateway import ModelGateway, chat_payload, clean_completion, tool_parameters, validate_manifest
+from harness_node_adapter.gateway import ModelGateway, chat_payload, clean_completion, signed_manifest, tool_parameters, validate_manifest
 from harness_node_adapter.run_context import Binding
 from harness_node_adapter.runtime import SandboxedRuntime
 from harness_node_adapter.security import Refusal, Settings, strict_json
@@ -87,6 +89,40 @@ class EmptyStream:
 
 
 class WireTests(unittest.TestCase):
+    def test_signed_manifest_binds_run_proof_schema_and_expiry(self):
+        def encode(data):
+            return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            private, public = folder / "private.pem", folder / "public.pem"
+            subprocess.run(("openssl", "genpkey", "-algorithm", "Ed25519", "-out", str(private)), check=True, capture_output=True)
+            subprocess.run(("openssl", "pkey", "-in", str(private), "-pubout", "-out", str(public)), check=True, capture_output=True)
+            offered = [{"type": "function", "function": {"name": "demo_status", "description": "Fixture",
+                       "parameters": {"type": "object", "additionalProperties": False}}}]
+            tools = json.dumps(offered).encode()
+            doc = {"version": 2, "purpose": "harness-tools", "run": "run-fixture",
+                   "delegation": hashlib.sha256(PROOF.encode()).hexdigest(), "expires": int(time.time()) + 30,
+                   "catalog": "f" * 64, "digest": hashlib.sha256(tools).hexdigest(), "tools": encode(tools)}
+
+            def sign(payload):
+                message = folder / "message"
+                message.write_bytes(json.dumps(payload).encode())
+                signature = subprocess.check_output(("openssl", "pkeyutl", "-sign", "-inkey", str(private), "-rawin", "-in", str(message)))
+                return {"version": 2, "payload": encode(message.read_bytes()), "signature": encode(signature)}
+
+            wire = sign(doc)
+            self.assertEqual(list(signed_manifest(wire, ["demo_status"], public, "run-fixture", PROOF)), ["demo_status"])
+            for candidate, catalog, run, proof in (
+                    (wire, ["demo_status"], "other-run", PROOF),
+                    (wire, ["demo_status"], "run-fixture", "a" * 64),
+                    (wire, ["demo_draft"], "run-fixture", PROOF),
+                    (wire | {"signature": "a" * 86}, ["demo_status"], "run-fixture", PROOF),
+                    (sign(doc | {"digest": "1" * 64}), ["demo_status"], "run-fixture", PROOF),
+                    (sign(doc | {"expires": int(time.time()) - 1}), ["demo_status"], "run-fixture", PROOF)):
+                with self.assertRaises(Refusal):
+                    signed_manifest(candidate, catalog, public, run, proof)
+
     def test_listener_and_relay_use_loopback(self):
         with tempfile.TemporaryDirectory() as path:
             root = Path(path)

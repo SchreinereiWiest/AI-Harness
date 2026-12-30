@@ -1,5 +1,6 @@
 import { readConfig } from './config.js'
 import { createDatabase } from './db/client.js'
+import { startCertificateLifecycle } from './modules/security/lifecycle.js'
 import { log } from './logging.js'
 import { AdminBootstrapError, bootstrapAdmin } from './modules/auth/bootstrap.js'
 import { readComputeConfig } from './modules/compute/config.js'
@@ -9,8 +10,8 @@ import { ListenerError, startListeners } from './http/listeners.js'
 
 async function start() {
   const config = readConfig()
-  const computeConfig = readComputeConfig()
   const db = createDatabase(config.DATABASE_URL)
+  const computeConfig = readComputeConfig(process.env, db)
   const compute = createCompute(db, computeConfig)
   let listeners: Awaited<ReturnType<typeof startListeners>>
   try {
@@ -24,6 +25,7 @@ async function start() {
   }
 
   compute.monitor.start()
+  const stopCertificates = startCertificateLifecycle(db)
   log('info', 'server_listening', { port: config.PORT })
   const gatewayAddress = listeners.gateway?.address()
   if (gatewayAddress && typeof gatewayAddress !== 'string') {
@@ -44,7 +46,7 @@ async function start() {
     // Beide Listener und der Monitor beenden laufende Datenbankzugriffe vor dem Trennen.
     void (async () => {
       try {
-        const stopped = await Promise.allSettled([listeners.close(), compute.monitor.stop()])
+        const stopped = await Promise.allSettled([listeners.close(), compute.monitor.stop(), stopCertificates()])
         await db.$disconnect()
         if (stopped.some((result) => result.status === 'rejected')) {
           log('error', 'server_drain_failed')
@@ -63,6 +65,10 @@ async function start() {
   process.once('SIGTERM', () => stop())
   listeners.api.on('error', () => {
     log('error', 'server_listener_failed', { listener: 'api' })
+    stop(1)
+  })
+  listeners.enrollment?.on('error', () => {
+    log('error', 'server_listener_failed', { listener: 'enrollment' })
     stop(1)
   })
   listeners.appCompute?.on('error', () => {

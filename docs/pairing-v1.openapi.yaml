@@ -1,0 +1,124 @@
+openapi: 3.1.0
+info:
+  title: AI Harness application pairing
+  version: 1.0.0
+  description: Private partner-side enrollment contract for Harness. Partner authentication and app authorization remain separate.
+servers:
+  - url: https://application.example.invalid
+security:
+  - PartnerMTLS: []
+paths:
+  /api/service/v1/pairing/challenge:
+    post:
+      operationId: approveHarnessExchange
+      description: >
+        Verify the TLS client, explicit partner approval, invitation owner, license, audience and exact approved scopes.
+        Bind the unexpired invitation to this exchange and public key. An identical request within the expiry window returns
+        the same challenge. A different request cannot reuse the invitation.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/Exchange'
+                - type: object
+                  required: [code, publicKey]
+                  properties:
+                    code: {$ref: '#/components/schemas/Nonce'}
+                    publicKey: {type: string, description: Base64url Ed25519 SPKI DER}
+      responses:
+        '200':
+          description: The explicitly approved request and its challenge.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Confirmation'
+                  - type: object
+                    required: [state, nonce, expiresAt]
+                    properties:
+                      state: {const: approved}
+                      nonce: {$ref: '#/components/schemas/Nonce'}
+                      expiresAt: {type: string, format: date-time}
+        '403': {description: Approval or binding could not be verified.}
+        '409': {description: Invitation conflict or already bound to another exchange.}
+        '429': {description: Attempt limit reached.}
+  /api/service/v1/pairing/exchange:
+    post:
+      operationId: redeemHarnessExchange
+      description: >
+        Verify Ed25519 proof over the UTF-8 compact JSON array
+        [1, exchangeId, installation, invitation, instance, tenant, audience, fingerprint, sortedScopes, nonce, challengeExpiresAt].
+        Use the challenge timestamp exactly as supplied. Atomically consume the challenge and issue a partner token.
+        A brief receipt recovery window may return the same token only to the same TLS client and exact approved exchange.
+        Bind every downstream operation to the application's existing service account, license and resource ACL.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/Exchange'
+                - type: object
+                  required: [nonce, proof]
+                  properties:
+                    nonce: {$ref: '#/components/schemas/Nonce'}
+                    proof: {type: string, pattern: '^[A-Za-z0-9_-]{86}$'}
+      responses:
+        '200':
+          description: Bound and time-limited application credential. Send Cache-Control no-store.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Confirmation'
+                  - type: object
+                    required: [state, token, expiresAt, issuer, service, tokenId, serviceGrantVersion, tokenGrantVersion]
+                    properties:
+                      state: {const: issued}
+                      token: {type: string, minLength: 1, maxLength: 2048}
+                      expiresAt: {type: string, format: date-time}
+                      issuer: {type: string, minLength: 1, maxLength: 250}
+                      service: {type: string, format: uuid}
+                      tokenId: {type: string, format: uuid}
+                      serviceGrantVersion: {type: integer, minimum: 1}
+                      tokenGrantVersion: {type: integer, minimum: 1}
+        '403': {description: Invalid or expired challenge, proof or peer.}
+        '409': {description: The result cannot be recovered for this exchange.}
+        '429': {description: Attempt limit reached.}
+components:
+  securitySchemes:
+    PartnerMTLS:
+      type: mutualTLS
+  schemas:
+    Nonce:
+      type: string
+      pattern: '^[A-Za-z0-9_-]{43}$'
+    Confirmation:
+      type: object
+      required: [version, exchangeId, instance, tenant, audience, fingerprint, scopes]
+      properties:
+        version: {const: 1}
+        exchangeId: {type: string, format: uuid}
+        instance: {type: string, format: uuid}
+        tenant: {type: string, format: uuid}
+        audience: {type: string, minLength: 1, maxLength: 250}
+        fingerprint:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+          description: SHA-256 over the base64url Ed25519 SPKI DER text.
+        scopes:
+          type: array
+          items: {type: string, minLength: 1, maxLength: 80}
+          minItems: 1
+          maxItems: 16
+          uniqueItems: true
+    Exchange:
+      allOf:
+        - $ref: '#/components/schemas/Confirmation'
+        - type: object
+          required: [installation, invitation]
+          properties:
+            installation: {type: string, format: uuid}
+            invitation: {type: string, format: uuid}

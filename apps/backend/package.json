@@ -13,7 +13,8 @@
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:deploy": "node scripts/migrate.mjs",
-    "create-user": "tsx src/modules/auth/create-user.ts"
+    "create-user": "tsx src/modules/auth/create-user.ts",
+    "security:operator": "tsx src/modules/security/operator.ts"
   },
   "dependencies": {
     "dotenv": "^18.0.10",

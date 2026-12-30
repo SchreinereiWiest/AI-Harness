@@ -27,12 +27,12 @@ export const multimodalInput = z.discriminatedUnion('modality', [
     .refine(text => Buffer.byteLength(text) <= 2048) }),
 ])
 
-export function multimodalDeployment(compute: ComputeModule): MultimodalDeployment | undefined {
+export async function multimodalDeployment(compute: ComputeModule): Promise<MultimodalDeployment | undefined> {
   try {
     const file = process.env.MULTIMODAL_PROVIDER_FILE
     if (!file) return undefined
     const model = configuration.parse(JSON.parse(readFileSync(file, 'utf8')))
-    return compute.policy.approvedUrl('multimodal', model.url) ? model : undefined
+    return await compute.policy.approvedEndpoint('multimodal', model.url) ? model : undefined
   } catch {
     return undefined
   }
@@ -76,7 +76,7 @@ export function createMultimodalExecutor(compute: ComputeModule, db: Database, c
   const files = createFileStore(db)
   return async (input: Extract<InferenceRequest, { kind: 'MULTIMODAL_EMBED' }>, job: { ownerId: string },
     parent: AbortSignal, dispatch: (state: boolean) => void) => {
-    const deployment = permitsMultimodal(input, multimodalDeployment(compute))
+    const deployment = permitsMultimodal(input, await multimodalDeployment(compute))
     if (!deployment) throw new RemoteFailure('blocked')
     const signal = AbortSignal.any([parent, AbortSignal.timeout(deployment.timeoutMs)])
     const data = input.value.modality === 'image' ? {

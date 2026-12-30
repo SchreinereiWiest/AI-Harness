@@ -64,13 +64,13 @@ export function createInferenceRouter(
   async function validateSelection(input: InferenceRequest) {
     const node = await compute.registry.find(input.model.nodeId)
     if (input.kind === 'MULTIMODAL_EMBED') {
-      if (!node?.enabled || !node.inferenceEnabled || node.inferenceDrain || !permitsMultimodal(input, multimodalDeployment(compute))) {
+      if (!node?.enabled || !node.inferenceEnabled || node.inferenceDrain || !permitsMultimodal(input, await multimodalDeployment(compute))) {
         throw new ApiError(422, 'MODEL_NOT_ELIGIBLE', 'No matching shared image/text embedding space is available.')
       }
       return
     }
     if (input.kind === 'RENDER') {
-      if (!node?.enabled || !node.inferenceEnabled || node.inferenceDrain || !permitsRender(input, renderDeployment(compute))) {
+      if (!node?.enabled || !node.inferenceEnabled || node.inferenceDrain || !permitsRender(input, await renderDeployment(compute))) {
         throw new ApiError(422, 'RENDER_UNAVAILABLE', 'No matching verified render workflow is available.')
       }
       return
@@ -169,7 +169,7 @@ export function createInferenceRouter(
   })
 
   router.get('/render/options', async (_req, res) => {
-    const deployment = renderDeployment(compute)
+    const deployment = await renderDeployment(compute)
     const node = deployment && await compute.registry.find(deployment.nodeId)
     res.json(deployment && node?.enabled && node.inferenceEnabled && !node.inferenceDrain ?
       [{ nodeId: deployment.nodeId, name: renderModel, digest: deployment.digest }] : [])

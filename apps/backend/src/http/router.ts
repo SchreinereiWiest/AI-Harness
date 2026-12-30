@@ -10,7 +10,7 @@ import { createModelsRouter } from '../modules/models/router.js'
 import { createInferenceRouter } from '../modules/inference/router.js'
 import { requireSameOrigin } from './middleware.js'
 import { ApiError } from './errors.js'
-import { createHermes } from '../adapters/compute/hermes.js'
+import { configuredRuntime } from '../modules/agents/pool.js'
 import { createTargetClient } from '../adapters/compute/transport.js'
 import type { AgentConfig } from '../modules/agents/config.js'
 import { createAgentsRouter } from '../modules/agents/router.js'
@@ -21,6 +21,7 @@ import { createVoiceRouter } from '../modules/assistant/voice.js'
 import { createArtifactsRouter } from '../modules/assistant/artifacts.js'
 import { createProfilesRouter } from '../modules/assistant/profiles.js'
 import { createIntegrationsRouter } from '../modules/integrations/router.js'
+import { createSecurityRouter } from '../modules/security/router.js'
 import { readInferenceConfig } from '../modules/inference/validation.js'
 
 export function createApiRouter(
@@ -49,7 +50,7 @@ export function createApiRouter(
     } satisfies ReadinessResponse)
   })
 
-  const runtime = agents && createHermes(createTargetClient(compute.policy, 5000), agents.url)
+  const runtime = agents && configuredRuntime(db, createTargetClient(compute.policy, 5000), agents)
   router.use('/agent-gateway', (_req, _res, next) => {
     next(new ApiError(404, 'NOT_FOUND', 'Route not found.'))
   })
@@ -57,6 +58,7 @@ export function createApiRouter(
   router.use('/auth', auth.router)
   // requireSession lädt den Benutzer. Danach prüft requireRole die Rolle aus der Datenbank.
   router.get('/admin/access', auth.requireSession, auth.requireRole('ADMIN'), auth.sendSession)
+  router.use('/security', createSecurityRouter(db, auth))
   router.use('/integrations', createIntegrationsRouter(db, auth, agents))
   router.use('/compute', createComputeRouter(compute.registry, compute.monitor, auth))
   router.use('/inference', createInferenceRouter(db, compute, auth, isShuttingDown, config.APP_ORIGIN))

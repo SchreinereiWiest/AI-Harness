@@ -46,5 +46,6 @@ export interface AgentRunView {
   text: string | null
   events: { at: string; type: string }[]
   steps: AgentStepView[]
+  runtimeNodeId?: string | null
   runtime: { provider: string | null; model: string | null; inputTokens: number | null; outputTokens: number | null } | null
 }

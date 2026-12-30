@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react'
 import { BrowserRouter, Link, Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom'
 import { AuthProvider } from './auth/AuthProvider'
 import { useAuth } from './auth/context'
@@ -16,6 +17,8 @@ import { Playground } from './pages/Playground'
 import { Profiles } from './pages/Profiles'
 import { Results } from './pages/Results'
 import { Settings } from './pages/Settings'
+
+const Security = lazy(() => import('./pages/Security').then(module => ({ default: module.Security })))
 
 function ProtectedRoutes() {
   const { session, reload } = useAuth()
@@ -68,6 +71,7 @@ export default function App() {
         <Route path="aufgaben" element={<Tasks scope="global" />} />
         <Route path="compute" element={<Compute />} />
         <Route path="modelle" element={<Models />} />
+        <Route path="sicherheit" element={<Suspense fallback={<LoadingState />}><Security /></Suspense>} />
         <Route path="integrationen" element={<Integrations />} />
         <Route path="agents" element={<Agents />} />
         <Route path="einstellungen" element={<Settings admin />} />

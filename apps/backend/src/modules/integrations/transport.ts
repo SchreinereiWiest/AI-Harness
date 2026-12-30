@@ -2,6 +2,7 @@ import { lookup } from 'node:dns/promises'
 import { request } from 'node:https'
 import { ApiError } from '../../http/errors.js'
 import { endpoint, privateAddress, type AppTarget } from './deployment.js'
+import { securityZones } from '../security/zones.js'
 import { entityId } from './catalog.js'
 
 const cpPaths = {
@@ -29,13 +30,16 @@ const invalid = () => new ApiError(502, 'APP_CONTRACT_MISMATCH', 'The applicatio
 const unauthorized = () => new ApiError(403, 'APP_UNAUTHORIZED', 'The application rejected the service identity or operation.')
 const timeout = () => new ApiError(504, 'APP_TIMEOUT', 'The application service did not respond within its deadline.')
 
-export function createAppTransport(env: NodeJS.ProcessEnv = process.env, resolve = lookup) {
+export function createAppTransport(env: NodeJS.ProcessEnv = process.env, resolve = lookup,
+  managedSecrets?: (target: AppTarget) => Promise<{ token?: string; ca?: string; key?: string; cert?: string }>) {
   const limits = new Map<string, { started: number; count: number; active: number; failures: number; blockedUntil: number }>()
 
   async function send(target: AppTarget, path: string, parent: AbortSignal, body?: string, delegation?: string) {
-    const url = endpoint(target)
-    const token = env[target.tokenEnv]
-    const ca = target.caEnv && env[target.caEnv]
+    const zone = target.managed && securityZones(env).endpoint(target.managed.zone, 'APP_' + target.type, target.url)
+    const url = zone ? zone.url : endpoint(target)
+    const { token, ca, key, cert } = target.managed
+      ? await (managedSecrets?.(target) ?? Promise.reject(unauthorized()))
+      : { token: target.tokenEnv && env[target.tokenEnv], ca: target.caEnv && env[target.caEnv] }
     if (!token || !/^[\x21-\x7e]{1,2048}$/.test(token) || (target.caEnv && !ca)) throw unauthorized()
     const now = Date.now()
     const meter = limits.get(target.id) ?? { started: now, count: 0, active: 0, failures: 0, blockedUntil: 0 }
@@ -61,13 +65,13 @@ export function createAppTransport(env: NodeJS.ProcessEnv = process.env, resolve
         }),
       ])
       const first = addresses[0]
-      if (!first || addresses.some(({ address }) => !privateAddress(address) ||
-          (target.network === 'FIXED_ADDRESS' && !target.addresses?.includes(address)))) throw blocked()
+      if (!first || addresses.some(({ address }) => (zone ? !zone.address(address) : !privateAddress(address)) ||
+        target.network === 'FIXED_ADDRESS' && !target.addresses?.includes(address))) throw blocked()
       signal.throwIfAborted()
       const result = await new Promise<unknown>((resolveBody, reject) => {
         const outgoing = request({
           hostname: first.address, port: url.port || 443, servername: url.hostname, rejectUnauthorized: true,
-          ...(ca ? { ca } : {}), method: body === undefined ? 'GET' : 'POST',
+          ...(ca ? { ca } : {}), ...(key && cert ? { key, cert } : {}), method: body === undefined ? 'GET' : 'POST',
           path, agent: false, signal, maxHeaderSize: 8192,
           headers: {
             Host: url.host, Accept: 'application/json', Authorization: 'Bearer ' + token,
@@ -101,10 +105,10 @@ export function createAppTransport(env: NodeJS.ProcessEnv = process.env, resolve
         outgoing.once('socket', socket => {
           socket.once('secureConnect', () => {
             if (socket.remoteAddress !== first.address) outgoing.destroy(blocked())
+            else outgoing.end(body)
           })
         })
         outgoing.once('error', reject)
-        outgoing.end(body)
       })
       meter.failures = 0
       return result

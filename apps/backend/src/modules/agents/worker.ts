@@ -1,3 +1,4 @@
+import type { agentPool, RuntimeIdentity } from './pool.js'
 import { authorizeOperation } from '../integrations/policy.js'
 import { isAppOperation } from '../integrations/catalog.js'
 import { toolSchema, toolsForRun } from './tool-catalog.js'
@@ -9,7 +10,7 @@ import type { Database } from '../../db/client.js'
 import { log } from '../../logging.js'
 import { instructionsForRun } from '../assistant/profiles.js'
 import { createJobStore, json, terminal } from '../inference/store.js'
-import { delegation, type AgentConfig } from './config.js'
+import { delegation, signedOptions, type AgentConfig } from './config.js'
 import { active, audit, createAgentStore, locked, runDetails, type Run, type Tx } from './store.js'
 
 export async function handshake(runtime: Hermes, config: AgentConfig, signal: AbortSignal) {
@@ -19,14 +20,14 @@ export async function handshake(runtime: Hermes, config: AgentConfig, signal: Ab
   return models.includes(config.runtimeModel) && bridge?.pin === config.pin &&
     (bridge.run_timeout_seconds === undefined || bridge.run_timeout_seconds * 1000 >= config.timeoutMs) &&
     config.output <= (bridge.max_output_tokens ?? 2048) && (!config.profilePrompts || bridge.profile_instructions === true) &&
-    (!config.manifest || bridge.tool_manifest === 1) &&
+    (!config.manifest || bridge.tool_manifest === (config.manifestKey ? 2 : 1)) &&
     bridge.effective_tools.length === allowed.size && new Set(bridge.effective_tools).size === allowed.size &&
     bridge.effective_tools.every((name) => allowed.has(name)) &&
     toolsets.filter((set) => set.enabled).every((set) => set.tools.length > 0 && set.tools.every((name) => allowed.has(name)))
 }
 
-export function createAgentWorker(db: Database, config: AgentConfig | null, runtime: Hermes | null,
-  jobs: ReturnType<typeof createJobStore>, retentionHours: number) {
+export function createAgentWorker(db: Database, config: AgentConfig | null, legacy: Hermes | null,
+  jobs: ReturnType<typeof createJobStore>, retentionHours: number, pool?: ReturnType<typeof agentPool>) {
   const store = createAgentStore(db, config, retentionHours)
   const controller = new AbortController()
   let timer: NodeJS.Timeout | undefined
@@ -89,17 +90,19 @@ export function createAgentWorker(db: Database, config: AgentConfig | null, runt
   }
 
   async function observe(claim: Run) {
-    if (!config || !runtime || claim.profile !== config.signature) {
+    if (!config || (!legacy && !pool) || claim.profile !== config.signature) {
       await finish(claim, claim.dispatchAt ? 'INTERRUPTED' : 'FAILED', 'AGENT_CONFIGURATION_CHANGED')
       return
     }
     const signal = controller.signal
+    let runtime = legacy
     if (!claim.dispatchAt) {
       if (claim.deadline.getTime() <= Date.now()) {
         await finish(claim, 'FAILED', 'AGENT_RUN_TIMEOUT')
         return
       }
       let ready = false
+      let selected: RuntimeIdentity | undefined
       let instructions: string | undefined
       const names = toolsForRun(config.tools, claim.appBindings)
       try {
@@ -108,21 +111,36 @@ export function createAgentWorker(db: Database, config: AgentConfig | null, runt
           await authorizeOperation(db, claim.session.ownerId, claim.appBindings, name, null)
         }
         ready = Date.now() < claim.deadline.getTime() && claim.session.agent.enabled &&
-          (!instructions || Boolean(config.profilePrompts)) && claim.agentVersion === claim.session.agent.version && await handshake(runtime, config, signal)
+          (!instructions || Boolean(config.profilePrompts)) && claim.agentVersion === claim.session.agent.version
+        if (ready && pool) {
+          for (const candidate of await pool.candidates()) {
+            const occupied = await db.agentRun.count({ where: { runtimeServiceId: candidate.entry.id, status: { in: active } } })
+            if (occupied || !await handshake(candidate.runtime, config, AbortSignal.any([signal, AbortSignal.timeout(3500)])).catch(() => false)) continue
+            runtime = candidate.runtime
+            selected = candidate.entry
+            break
+          }
+          if (!selected) return
+        } else ready = Boolean(ready && runtime && await handshake(runtime, config, signal))
       } catch {
         // Discovery ist eine lesende Prüfung. Der Lauf wurde noch nicht gesendet.
       }
-      if (!ready) {
+      if (!ready || !runtime) {
         await finish(claim, 'FAILED', 'AGENT_RUNTIME_UNAVAILABLE')
         return
       }
-      const armed = await change(claim, (row) => row.status !== 'QUEUED' ? null : {
-        dispatchAt: new Date(), status: 'RUNNING', revision: { increment: 1 }, events: audit(row, 'DISPATCH'),
+      const armed = await change(claim, async (row, tx) => {
+        if (row.status !== 'QUEUED') return null
+        if (pool && selected && !await pool.reserve(tx, selected)) return null
+        return { dispatchAt: new Date(), status: 'RUNNING', revision: { increment: 1 }, events: audit(row, 'DISPATCH'),
+          ...(selected ? { runtimeServiceId: selected.id, runtimeRevision: selected.revision,
+            runtimeEpoch: selected.epoch, runtimeNodeId: selected.nodeId } : {}) }
       })
       if (!armed || armed.status !== 'RUNNING' || !armed.payload) return
       try {
-        const result = await runtime.submit(armed.payload, armed.idempotencyKey,
-          delegation(config, armed.id, armed.session.ownerId, armed.deadline), signal, instructions, config.manifest ? names.map(toolSchema) : undefined)
+        const proof = delegation(config, armed.id, armed.session.ownerId, armed.deadline, selected)
+        const manifest = signedOptions(config, armed.idempotencyKey, proof, armed.deadline, names.map(toolSchema))
+        const result = await runtime.submit(armed.payload, armed.idempotencyKey, proof, signal, instructions, manifest)
         if (!result.runId) {
           await finish(claim, result.status === 429 ? 'FAILED' : 'INTERRUPTED',
             result.status === 429 ? 'RUNTIME_BUSY' : 'RUNTIME_IDEMPOTENCY_CONFLICT')
@@ -138,7 +156,16 @@ export function createAgentWorker(db: Database, config: AgentConfig | null, runt
       return
     }
 
-    if (!claim.runtimeId) {
+    if (pool) {
+      const match = (await pool.candidates()).find(({ entry }) => entry.id === claim.runtimeServiceId &&
+        entry.revision === claim.runtimeRevision && entry.epoch === claim.runtimeEpoch)
+      if (!match) {
+        await finish(claim, 'INTERRUPTED', 'AGENT_RUNTIME_REVOKED_OR_OFFLINE')
+        return
+      }
+      runtime = match.runtime
+    }
+    if (!claim.runtimeId || !runtime) {
       await finish(claim, 'INTERRUPTED', 'DISPATCH_UNKNOWN')
       return
     }

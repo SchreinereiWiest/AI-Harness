@@ -205,7 +205,11 @@ model AgentRun {
   payload        String?
   output         String?
   runtime        Json?
-  runtimeId      String? @unique
+  runtimeId      String?
+  runtimeServiceId String? @db.Uuid
+  runtimeRevision Int?
+  runtimeEpoch   Int?
+  runtimeNodeId  String? @db.Uuid
   runtimeSession String?
   admissionId    String?
   generation     Int?
@@ -231,6 +235,8 @@ model AgentRun {
 
   @@index([sessionId, createdAt])
   @@index([status, leaseUntil, createdAt])
+  @@index([runtimeServiceId, status])
+  @@unique([runtimeServiceId, runtimeId])
   @@index([payloadUntil])
 }
 
@@ -428,4 +434,135 @@ model AppComputeRequest {
   createdAt    DateTime @default(now())
 
   @@unique([clientId, sourceItem, fingerprint])
+}
+
+enum ServiceState {
+  PENDING
+  ACTIVE
+  DRAINING
+  DISABLED
+  REVOKED
+}
+
+enum CredentialKind {
+  APP_BEARER
+  COMPUTE_BEARER
+  GATEWAY_BEARER
+  DELEGATION_KEY
+  TLS_CLIENT_KEY
+  CA_TRUST
+}
+
+model SecurityInstallation {
+  id       String @id
+  fence    String
+  source   String @default("LEGACY")
+  computeSource String @default("LEGACY")
+  revision Int    @default(1)
+}
+
+model ServiceIdentity {
+  id             String       @id @default(uuid()) @db.Uuid
+  ref            String       @unique
+  kind           String
+  name           String
+  tenant         String
+  zone            String
+  endpoint        String?
+  nodeId          String?     @db.Uuid
+  config          Json        @default("{}")
+  state           ServiceState @default(PENDING)
+  revision        Int          @default(1)
+  epoch           Int          @default(1)
+  managedAt       DateTime?
+  testedRevision  Int?
+  testStatus      String?
+  testedAt        DateTime?
+  inventory       Json?
+  observedAt      DateTime?
+  credentials     ServiceCredential[]
+  certificates    ServiceCertificate[]
+  exchanges       ServiceExchange[]
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  @@unique([kind, endpoint])
+  @@index([nodeId, state])
+}
+
+model ServiceCredential {
+  id          String         @id @default(uuid()) @db.Uuid
+  serviceId   String         @db.Uuid
+  service     ServiceIdentity @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  kind        CredentialKind
+  revision    Int            @default(1)
+  keyId       String
+  nonce       Bytes
+  ciphertext  Bytes
+  tag         Bytes
+  expiresAt   DateTime?
+  revokedAt   DateTime?
+  updatedAt   DateTime       @updatedAt
+
+  @@unique([serviceId, kind])
+  @@unique([keyId, nonce])
+}
+
+model ServiceCertificate {
+  fingerprint String          @id
+  serviceId   String          @db.Uuid
+  service     ServiceIdentity @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  serial      String
+  issuer      String
+  role        String
+  name        String
+  epoch       Int
+  state       String
+  certificate String
+  requestHash String?
+  validFrom   DateTime
+  expiresAt   DateTime
+  retireAt    DateTime?
+  createdAt   DateTime        @default(now())
+
+  @@index([serviceId, role, state])
+}
+
+model ServiceExchange {
+  id             String          @id @default(uuid()) @db.Uuid
+  serviceId      String          @db.Uuid
+  service        ServiceIdentity @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  revision       Int
+  epoch          Int
+  codeHash       String
+  challengeHash  String?
+  challengeUntil DateTime?
+  fingerprint    String?
+  attempts       Int             @default(0)
+  expiresAt      DateTime
+  claimedAt      DateTime?
+  completedAt    DateTime?
+  createdAt      DateTime        @default(now())
+
+  @@index([serviceId, expiresAt])
+}
+
+model ServiceGrant {
+  integrationId String @db.Uuid
+  ownerId       String @db.Uuid
+  revision      Int    @default(1)
+  config        Json
+  revokedAt     DateTime?
+
+  @@id([integrationId, ownerId])
+  @@index([ownerId])
+}
+
+model SecurityAudit {
+  id        BigInt   @id @default(autoincrement())
+  actorId   String?  @db.Uuid
+  serviceId String?  @db.Uuid
+  event     String
+  revision  Int?
+  createdAt DateTime @default(now())
 }

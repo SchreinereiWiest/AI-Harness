@@ -23,7 +23,7 @@ export const toolNames = Object.keys(tools) as [ToolName, ...ToolName[]]
 
 export function toolsForRun(configured: ToolName[], bindings: unknown) {
   const available = runBindings(bindings)
-  return configured.filter(name => isAppOperation(name) ? Object.hasOwn(available, name) : !Object.keys(available).length)
+  return configured.filter(name => isAppOperation(name) ? Object.hasOwn(available, name) : !Object.keys(available).length).slice(0, 8)
 }
 export const isTool = (value: string): value is ToolName => Object.hasOwn(tools, value)
 export function toolSchema(name: ToolName) {

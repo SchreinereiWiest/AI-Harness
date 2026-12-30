@@ -140,11 +140,19 @@ def create_app(settings, token, model):
     active = None
     app = web.Application(client_max_size=MAX_BODY_BYTES)
 
+    def authenticated(request):
+        values = request.headers.getall("Authorization", [])
+        return (len(values) == 1 and values[0].isascii() and hmac.compare_digest(values[0], allowed)
+                and "Origin" not in request.headers and "Cookie" not in request.headers)
+
+    async def health(request):
+        if not authenticated(request):
+            return web.json_response({"code": "UNAUTHORIZED"}, status=401)
+        return web.json_response({"status": "ok", "contract": "local-multimodal-embedding-v1"})
+
     async def infer(request):
         nonlocal active
-        values = request.headers.getall("Authorization", [])
-        if (len(values) != 1 or not values[0].isascii() or not hmac.compare_digest(values[0], allowed)
-                or "Origin" in request.headers or "Cookie" in request.headers):
+        if not authenticated(request):
             return web.json_response({"code": "UNAUTHORIZED"}, status=401)
         if request.content_type != "application/json" or request.query_string:
             return web.json_response({"code": "INVALID_REQUEST"}, status=400)
@@ -185,6 +193,7 @@ def create_app(settings, token, model):
         return web.json_response(response | {"modality": modality, "vector": vector},
                                  headers={"Cache-Control": "no-store"})
 
+    app.router.add_get("/health", health, allow_head=False)
     app.router.add_post("/v1/embeddings", infer)
     return app
 

@@ -41,6 +41,7 @@ export function view(row: Run, owner: string, operating = false): AgentRunView {
     finishedAt: row.finishedAt?.toISOString() ?? null,
     canRetry: retained && Boolean(row.input) && ['FAILED', 'CANCELLED', 'SUCCEEDED'].includes(row.status),
     text: retained ? row.output : null,
+    ...(operating ? { runtimeNodeId: row.runtimeNodeId } : {}),
     runtime: row.runtime as AgentRunView['runtime'],
     events: row.events as unknown as AgentRunView['events'],
     steps: row.steps.map((step) => ({

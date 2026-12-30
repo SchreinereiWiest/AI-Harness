@@ -16,13 +16,13 @@ const nodeInput = z.strictObject({
 export const nodeId = z.uuid()
 
 export function createRegistry(db: Database, policy: TargetPolicy) {
-  function parse(input: unknown, existing?: RegisteredNode) {
+  async function parse(input: unknown, existing?: RegisteredNode) {
     const parsed = nodeInput.safeParse(input)
     if (!parsed.success) throw new ApiError(400, 'INVALID_COMPUTE_NODE', 'Invalid compute node configuration.')
     const { name, enabled, telemetryUrl, ollamaUrl, inference } = parsed.data
-    const ollama = ollamaUrl === existing?.ollamaUrl ? ollamaUrl : policy.approvedUrl('ollama', ollamaUrl)
+    const ollama = ollamaUrl === existing?.ollamaUrl ? ollamaUrl : await policy.approvedEndpoint('ollama', ollamaUrl)
     const telemetry = telemetryUrl === existing?.telemetryUrl ? telemetryUrl :
-      telemetryUrl && policy.approvedUrl('telemetry', telemetryUrl)
+      telemetryUrl && await policy.approvedEndpoint('telemetry', telemetryUrl)
     if (!ollama || (telemetryUrl && !telemetry)) {
       throw new ApiError(422, 'COMPUTE_TARGET_BLOCKED', 'The operator must approve both configured endpoints.')
     }
@@ -35,7 +35,7 @@ export function createRegistry(db: Database, policy: TargetPolicy) {
       }
     }
     if (!inference) return { ...base, inferenceUrl: undefined, inferenceResidency: undefined }
-    const url = inference.url && policy.approvedUrl('inference', inference.url)
+    const url = inference.url && await policy.approvedEndpoint('inference', inference.url)
     if ((inference.enabled && !url) ||
         (inference.url && !url && inference.url !== existing?.inferenceUrl)) {
       throw new ApiError(422, 'INFERENCE_TARGET_BLOCKED', 'The operator must approve the separate inference endpoint.')
@@ -53,7 +53,7 @@ export function createRegistry(db: Database, policy: TargetPolicy) {
     if (id && !current) return undefined
     return db.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(684215901)`
-      const data = parse(input, current ?? undefined)
+      const data = await parse(input, current ?? undefined)
       const url = data.inferenceUrl === undefined ? current?.inferenceUrl : data.inferenceUrl
       const residency = data.inferenceResidency ?? (current ? inferenceConfiguration(current).residency : undefined)
       const peers = await tx.computeNode.findMany({ where: {

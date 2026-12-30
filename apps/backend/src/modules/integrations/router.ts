@@ -1,3 +1,5 @@
+import { activeAppDeployment, managedAppSecrets } from './registry.js'
+import { createAppTransport } from './transport.js'
 import { Router, json } from 'express'
 import { z } from 'zod'
 import type { Database } from '../../db/client.js'
@@ -6,7 +8,7 @@ import type { createAuth } from '../auth/router.js'
 import type { AgentConfig } from '../agents/config.js'
 import { appMode, appScopes, appType, operations, profileFor, isAppOperation, testOnlyOperation } from './catalog.js'
 import { createConnectors } from './connectors.js'
-import { appDeployment, reference } from './deployment.js'
+import { reference } from './deployment.js'
 import { effectiveBindings } from './policy.js'
 
 const invalid = () => new ApiError(400, 'APP_INTEGRATION_INVALID', 'Invalid application integration configuration.')
@@ -19,7 +21,7 @@ const input = z.strictObject({
 
 export function createIntegrationsRouter(db: Database, auth: ReturnType<typeof createAuth>, agent: AgentConfig | null) {
   const router = Router()
-  const connectors = createConnectors()
+  const connectors = createConnectors(createAppTransport(process.env, undefined, managedAppSecrets(db)))
   router.use(auth.requireSession)
   router.get('/features', async (_req, res) => {
     const owner = res.locals.user!.id
@@ -28,7 +30,7 @@ export function createIntegrationsRouter(db: Database, auth: ReturnType<typeof c
       res.json([])
       return
     }
-    const deployment = appDeployment()
+    const deployment = await activeAppDeployment(db)
     const result = await Promise.all(Object.entries(profileFor).map(async ([type, profile]) => ({
       type, profile, tools: Object.keys(await effectiveBindings(db, owner, profile, deployment)).filter(name => agent.tools.some(tool => tool === name)),
     })))
@@ -39,7 +41,7 @@ export function createIntegrationsRouter(db: Database, auth: ReturnType<typeof c
   router.get('/', async (_req, res) => {
     const [rows, deployment] = await Promise.all([
       db.appIntegration.findMany({ orderBy: [{ type: 'asc' }, { name: 'asc' }], take: 100 }),
-      appDeployment(),
+      activeAppDeployment(db),
     ])
     res.json({
       entries: rows, targets: deployment.targets.map(({ id, type, allowLive }) => ({ id, type, allowLive })),
@@ -56,7 +58,7 @@ export function createIntegrationsRouter(db: Database, auth: ReturnType<typeof c
     const parsed = input.safeParse(req.body)
     if (!id.success || !parsed.success) throw invalid()
     const { version, ...data } = parsed.data
-    const deployment = appDeployment()
+    const deployment = await activeAppDeployment(db)
     const catalog = appScopes(data.type)
     if (data.scopes.some(scope => !catalog.includes(scope as typeof catalog[number])) ||
         new Set(data.scopes).size !== data.scopes.length ||
@@ -88,7 +90,7 @@ export function createIntegrationsRouter(db: Database, auth: ReturnType<typeof c
     if (!id.success) throw invalid()
     const row = await db.appIntegration.findUnique({ where: { id: id.data } })
     if (!row?.enabled || row.drain) throw invalid()
-    const target = appDeployment().targets.find(entry => entry.id === row.targetRef && entry.type === row.type)
+    const target = (await activeAppDeployment(db)).targets.find(entry => entry.id === row.targetRef && entry.type === row.type)
     let status = 'UNCONFIGURED'
     if (row.mode === 'MOCK') status = 'MOCK_READY'
     else if (target && (row.mode !== 'LIVE' || target.allowLive)) {
@@ -103,8 +105,16 @@ export function createIntegrationsRouter(db: Database, auth: ReturnType<typeof c
           : 'OFFLINE'
       }
     }
-    const updated = await db.appIntegration.updateMany({ where: { id: row.id, version: row.version },
-      data: { status, checkedAt: new Date() } })
+    const updated = await db.$transaction(async tx => {
+      if (target?.managed) {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(684215906)`
+        const id = target.managed.id
+        const current = await tx.serviceIdentity.findUnique({ where: { id } })
+        if (current?.revision !== target.managed.revision || current.state !== 'ACTIVE') throw changed()
+      }
+      return tx.appIntegration.updateMany({ where: { id: row.id, version: row.version },
+        data: { status, checkedAt: new Date() } })
+    })
     if (!updated.count) throw changed()
     res.json({ id: row.id, status })
   })

@@ -114,7 +114,7 @@ export function createVoiceRouter(db: Database, auth: ReturnType<typeof createAu
   const operationCounts = { stt: 0, tts: 0 }
 
   async function discover() {
-    if (!url || !policy.approvedUrl('speech', url)) return undefined
+    if (!url || !await policy.approvedEndpoint('speech', url)) return undefined
     if (cached && cached.expires > Date.now()) return cached
     if (!pending) pending = (async () => {
       const now = performance.now()

@@ -1,4 +1,4 @@
-import { Bot, Cable, Cpu, FlaskConical, Gauge, LayoutDashboard, ListChecks, MessagesSquare, Mic, Settings } from 'lucide-react'
+import { Bot, Cable, Cpu, FlaskConical, Gauge, LayoutDashboard, ListChecks, MessagesSquare, Mic, Settings, ShieldCheck } from 'lucide-react'
 import type { Location } from 'react-router-dom'
 
 export const userNavigation = [
@@ -14,6 +14,7 @@ export const adminNavigation = [
   { to: '/admin/compute', label: 'Compute', icon: Gauge },
   { to: '/admin/modelle', label: 'Modelle', icon: Cpu },
   { to: '/admin/agents', label: 'Agents', icon: Bot },
+  { to: '/admin/sicherheit', label: 'Sicherheit', icon: ShieldCheck },
   { to: '/admin/integrationen', label: 'Integrationen', icon: Cable },
   { to: '/admin/profile', label: 'Assistant-Profile', icon: MessagesSquare },
   { to: '/admin/playground', label: 'Playground', icon: FlaskConical },

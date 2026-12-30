@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:https'
 import { isIP } from 'node:net'
@@ -19,6 +19,7 @@ import type { InferenceRequest } from '@ai-harness/shared'
 import { createJobStore } from '../inference/store.js'
 import { maxOutput, parseInferenceRequest, readInferenceConfig } from '../inference/validation.js'
 import { assertVisionInput, visionVersion } from '../inference/vision.js'
+import { audit, conflict, invalid, securityBootstrap } from '../security/bootstrap.js'
 import { reference } from './deployment.js'
 
 const hex = z.string().regex(/^[a-f0-9]{64}$/)
@@ -36,6 +37,9 @@ const clientConfig = z.strictObject({
     space: z.string().max(128), preprocessing: z.string().max(128) }).optional(),
 })
 type Client = z.infer<typeof clientConfig>
+export const computeClientInput = clientConfig.omit({ tokenSha256: true }).extend({
+  bearer: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+})
 
 const clientsSchema = z.array(clientConfig).min(1).max(32)
 
@@ -81,8 +85,8 @@ async function checkInput(db: Pick<Database, 'resultFile'>, client: Client, sele
   }
 }
 
-export function createAppComputeApi(db: Database, clients: () => Promise<Client[]>, stopping: () => boolean,
-  embedding = (): MultimodalDeployment | undefined => undefined) {
+export function createAppComputeApi(db: Database, clients: (reader?: Pick<Database, 'securityInstallation' | 'serviceIdentity'>) => Promise<Client[]>, stopping: () => boolean,
+  embedding = (): MultimodalDeployment | undefined | Promise<MultimodalDeployment | undefined> => undefined) {
   const app = express()
   const queue = createJobStore(db, readInferenceConfig())
   const files = createFileStore(db)
@@ -95,7 +99,7 @@ export function createAppComputeApi(db: Database, clients: () => Promise<Client[
     const token = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(req.get('Authorization') ?? '')?.[1]
     const certificate = req.socket.getPeerCertificate()
     const tokenHash = token && digest(token)
-    const client = tokenHash && (await clients().catch(() => [])).find(entry => entry.tokenSha256 === tokenHash)
+    const client = tokenHash && (await clients().catch(() => [])).find(entry => timingSafeEqual(Buffer.from(entry.tokenSha256, 'hex'), Buffer.from(tokenHash, 'hex')))
     if (!client || !client.enabled || !certificate.raw || digest(certificate.raw) !== client.certificateSha256) throw unauthorized()
     res.locals.computeService = client
     next()
@@ -119,7 +123,7 @@ export function createAppComputeApi(db: Database, clients: () => Promise<Client[
     const client = res.locals.computeService as Client
     const available: string[] = []
     if (await model(client).then(() => true, () => false)) available.push(visionVersion)
-    if (embeddingMatches(client, embedding())) available.push(multimodalVersion)
+    if (embeddingMatches(client, await embedding())) available.push(multimodalVersion)
     res.json({ version: 1, dataPolicy: 'LOCAL_ONLY', available,
       pending: [visionVersion, multimodalVersion].filter(version => !available.includes(version)) })
   })
@@ -153,7 +157,7 @@ export function createAppComputeApi(db: Database, clients: () => Promise<Client[
         contextTokens: client.contextTokens, outputTokens: client.outputTokens, image: input.data.image,
       })
     } else {
-      const deployment = embeddingMatches(client, embedding())
+      const deployment = embeddingMatches(client, await embedding())
       const node = deployment && await db.computeNode.findUnique({ where: { id: deployment.nodeId } })
       if (!deployment || !node?.enabled || !node.inferenceEnabled || node.inferenceDrain) throw unavailable()
       selection = parseInferenceRequest({
@@ -164,6 +168,10 @@ export function createAppComputeApi(db: Database, clients: () => Promise<Client[
     }
     const fingerprint = serviceKey(client, selection)
     const job = await db.$transaction(async tx => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(684215906)`
+      const latest = (await clients(tx).catch(() => [])).find(entry => entry.id === client.id && entry.enabled)
+      if (!latest || latest.tokenSha256 !== client.tokenSha256 || latest.certificateSha256 !== client.certificateSha256 ||
+          serviceKey(latest, selection) !== fingerprint) throw unauthorized()
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(684215901)`
       await checkInput(tx, client, selection)
       const previous = await tx.appComputeRequest.findUnique({
@@ -212,25 +220,34 @@ export function createAppComputeApi(db: Database, clients: () => Promise<Client[
 
 const listenerConfig = z.strictObject({
   port: z.coerce.number().int().min(1).max(65535), host: z.string().refine(value => isIP(value) !== 0),
-  clients: z.string().refine(isAbsolute), key: z.string().refine(isAbsolute),
+  clients: z.string().refine(isAbsolute).optional(), key: z.string().refine(isAbsolute),
   cert: z.string().refine(isAbsolute), ca: z.string().refine(isAbsolute),
 })
 
 export async function createAppComputeListener(db: Database, compute: ComputeModule, stopping: () => boolean, env: NodeJS.ProcessEnv) {
-  if (!env.APP_COMPUTE_CLIENTS_FILE) return null
+  if (!env.APP_COMPUTE_CLIENTS_FILE && env.SECURITY_APP_COMPUTE_LISTENER !== '1') return null
   const config = listenerConfig.parse({
     port: env.APP_COMPUTE_PORT ?? '5444', host: env.APP_COMPUTE_HOST ?? '127.0.0.1',
     clients: env.APP_COMPUTE_CLIENTS_FILE, key: env.APP_COMPUTE_KEY_FILE,
     cert: env.APP_COMPUTE_CERT_FILE, ca: env.APP_COMPUTE_CA_FILE,
   })
   const [key, cert, ca] = await Promise.all([readFile(config.key), readFile(config.cert), readFile(config.ca)])
-  await loadClients(config.clients)
+  if (config.clients && (await db.securityInstallation.findFirst())?.computeSource !== 'MANAGED') await loadClients(config.clients)
   const server = createServer({ cert, key, ca, requestCert: true, rejectUnauthorized: true, minVersion: 'TLSv1.2',
     requestTimeout: 8000, headersTimeout: 5000, keepAliveTimeout: 1500, maxHeaderSize: 8192 },
-  createAppComputeApi(db, () => loadClients(config.clients), stopping, () => multimodalDeployment(compute)))
+  createAppComputeApi(db, (reader) => configuredClients(reader ?? db, env), stopping, () => multimodalDeployment(compute)))
   server.maxConnections = 32
   server.setTimeout(10000, socket => socket.destroy())
-  return { server, host: config.host, port: config.port }
+  let previous = digest(Buffer.concat([key, cert, ca]))
+  const reload = setInterval(() => {
+    void Promise.all([readFile(config.key), readFile(config.cert), readFile(config.ca)]).then(([key, cert, ca]) => {
+      const current = digest(Buffer.concat([key, cert, ca]))
+      if (current === previous) return
+      server.setSecureContext({ key, cert, ca, minVersion: 'TLSv1.2' })
+      previous = current
+    }).catch(() => { /* Keep the last complete bundle while the volume is being updated. */ })
+  }, 15000).unref()
+  return { server, host: config.host, port: config.port, stopReload: () => clearInterval(reload) }
 }
 
 async function loadClients(path: string) {
@@ -241,12 +258,93 @@ async function loadClients(path: string) {
   return values
 }
 
+async function configuredClients(db: Pick<Database, 'securityInstallation' | 'serviceIdentity'>, env: NodeJS.ProcessEnv) {
+  const current = await db.securityInstallation.findFirst()
+  if (env.SECURITY_INSTALLATION_FILE || current?.computeSource === 'MANAGED') await securityBootstrap(db, env).installation()
+  if (current?.computeSource !== 'MANAGED') return env.APP_COMPUTE_CLIENTS_FILE ? loadClients(env.APP_COMPUTE_CLIENTS_FILE) : []
+  const rows = await db.serviceIdentity.findMany({ where: { kind: 'APP_COMPUTE_CLIENT', state: 'ACTIVE' },
+    select: { ref: true, tenant: true, config: true, revision: true, testedRevision: true } })
+  return rows.flatMap(row => {
+    const client = clientConfig.safeParse(row.config)
+    return client.success && client.data.id === row.ref && client.data.tenant === row.tenant &&
+      row.testedRevision === row.revision ? [client.data] : []
+  })
+}
+
+export async function putComputeClient(db: Database, client: Client, revision: number, actor: string, env: NodeJS.ProcessEnv, staged = false) {
+  return db.$transaction(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(684215906)`
+    await securityBootstrap(tx, env).installation()
+    if (!await tx.user.findUnique({ where: { id: client.ownerId }, select: { id: true } })) throw invalid()
+    const previous = await tx.serviceIdentity.findUnique({ where: { ref: client.id } })
+    if ((previous?.revision ?? 0) !== revision || previous && (previous.kind !== 'APP_COMPUTE_CLIENT' ||
+        previous.tenant !== client.tenant || previous.state === 'REVOKED')) throw conflict()
+    if (!staged && previous) {
+      const stored = clientConfig.safeParse(previous.config)
+      if (!stored.success || stored.data.version >= client.version) throw conflict()
+    }
+    const conflicts = await tx.serviceIdentity.findMany({ where: { kind: 'APP_COMPUTE_CLIENT', ref: { not: client.id } }, select: { config: true } })
+    if (conflicts.some(row => {
+      const value = clientConfig.safeParse(row.config).data
+      return value?.tokenSha256 === client.tokenSha256 || value?.certificateSha256 === client.certificateSha256
+    })) throw conflict()
+    const data = { state: 'PENDING' as const, revision: revision + 1, testedRevision: null, testStatus: null, config: client }
+    const result = await tx.serviceIdentity.upsert({ where: { ref: client.id }, update: data, create: {
+      ...data, ref: client.id, tenant: client.tenant, kind: 'APP_COMPUTE_CLIENT', name: client.id, zone: 'app-compute',
+    }, select: { id: true, revision: true } })
+    await audit(tx, 'APP_COMPUTE_CLIENT_STAGED', result.id, result.revision, actor)
+    return result
+  })
+}
+
+export async function importComputeClients(db: Database, stage: boolean, actor: string, env: NodeJS.ProcessEnv) {
+  const installation = await securityBootstrap(db, env).installation()
+  if (!env.APP_COMPUTE_CLIENTS_FILE || installation.computeSource === 'MANAGED') throw conflict()
+  const clients = await loadClients(env.APP_COMPUTE_CLIENTS_FILE)
+  if (stage) for (const client of clients) {
+    const existing = await db.serviceIdentity.findUnique({ where: { ref: client.id } })
+    if (!existing) await putComputeClient(db, client, 0, actor, env, true)
+    else if (existing.kind !== 'APP_COMPUTE_CLIENT' || JSON.stringify(clientConfig.safeParse(existing.config).data) !== JSON.stringify(client)) throw conflict()
+  }
+  return { clients: clients.length, enabled: clients.filter(client => client.enabled).length }
+}
+
+export async function activateComputeClients(db: Database, revision: number, actor: string, env: NodeJS.ProcessEnv) {
+  const values = env.APP_COMPUTE_CLIENTS_FILE ? await loadClients(env.APP_COMPUTE_CLIENTS_FILE) : []
+  await db.$transaction(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(684215906)`
+    const installation = await securityBootstrap(tx, env).installation()
+    if (installation.computeSource !== 'LEGACY' || installation.revision !== revision) throw conflict()
+    const rows = await tx.serviceIdentity.findMany({ where: { kind: 'APP_COMPUTE_CLIENT', state: 'ACTIVE' } })
+    if (values.some(value => value.enabled && !rows.some(row => row.ref === value.id && row.revision === row.testedRevision &&
+        JSON.stringify(clientConfig.safeParse(row.config).data) === JSON.stringify(value)))) throw conflict()
+    if (await tx.appComputeRequest.count({ where: { job: { status: { in: ['QUEUED', 'WAITING_RESOURCES', 'RUNNING', 'CANCEL_REQUESTED'] } } } })) throw conflict()
+    await tx.securityInstallation.update({ where: { id: installation.id }, data: { computeSource: 'MANAGED', revision: { increment: 1 } } })
+    await audit(tx, 'APP_COMPUTE_SOURCE_MANAGED', undefined, revision + 1, actor)
+  })
+}
+
+export function computeClientFromInput(input: z.infer<typeof computeClientInput>): Client {
+  const { bearer, ...client } = input
+  return { ...client, tokenSha256: digest(bearer) }
+}
+
+export async function probeComputeClient(db: Database, raw: unknown) {
+  const client = clientConfig.parse(raw)
+  if (!client.enabled || !await db.user.findUnique({ where: { id: client.ownerId }, select: { id: true } })) throw invalid()
+  if (client.model) {
+    const node = await db.computeNode.findUnique({ where: { id: client.model.nodeId } })
+    if (!node?.enabled || !inferenceConfiguration(node).models.some(model =>
+      model.name === client.model?.name && model.digest === client.model.digest && model.vision === visionVersion &&
+      model.kinds.includes('VISION') && model.maxContext >= client.contextTokens && maxOutput(model) >= client.outputTokens)) throw invalid()
+  }
+  if (!client.model && !client.embedding) throw invalid()
+}
+
 export async function assertAppComputeLease(db: Database, jobId: string) {
   const request = await db.appComputeRequest.findUnique({ where: { jobId }, include: { job: true } })
   if (!request) return
-  const path = process.env.APP_COMPUTE_CLIENTS_FILE
-  if (!path) throw unauthorized()
-  const clients = await loadClients(path)
+  const clients = await configuredClients(db, process.env)
   const client = clients.find(entry => entry.id === request.clientId && entry.enabled)
   if (!client || client.ownerId !== request.job.ownerId) throw unauthorized()
   const selection = parseInferenceRequest(request.job.request)

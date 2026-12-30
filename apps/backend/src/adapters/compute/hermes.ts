@@ -1,6 +1,5 @@
-import type { toolSchema } from '../../modules/agents/tool-catalog.js'
 import { z } from 'zod'
-import { decodeBody, RemoteFailure, runtimeId, type TargetClient } from './transport.js'
+import { decodeBody, RemoteFailure, runtimeId, type TargetClient, type ToolManifest } from './transport.js'
 
 const id = z.string().regex(runtimeId)
 const label = z.string().max(128).nullish().transform((value) => value?.trim() || null)
@@ -25,10 +24,10 @@ const capabilitiesSchema = z.object({
   // Erweiterung des expliziten Node-Adapters. Native Hermes-Capabilities sind kein Egress-Nachweis.
   harness_bridge: z.object({
     contract: z.literal('run-bound-v1'), pin: z.string().max(128), model_gateway_only: z.literal(true),
-    effective_tools: z.array(z.string().regex(/^[a-z_]{1,48}$/)).max(8), autonomous_jobs: z.literal(false),
+    effective_tools: z.array(z.string().regex(/^[a-z_]{1,48}$/)).max(64), autonomous_jobs: z.literal(false),
     run_timeout_seconds: z.number().int().min(30).max(900).optional(),
     max_output_tokens: z.number().int().min(64).max(8192).optional(),
-    profile_instructions: z.literal(true).optional(), tool_manifest: z.literal(1).optional(),
+    profile_instructions: z.literal(true).optional(), tool_manifest: z.union([z.literal(1), z.literal(2)]).optional(),
   }).optional(),
 })
 
@@ -111,7 +110,7 @@ export function createHermes(client: Pick<TargetClient, 'hermes'>, url: string) 
       })).max(128) }), json(t.value))
       return { models: models.data.map((model) => model.id), capabilities, toolsets: toolsets.data }
     },
-    async submit(input: string, key: string, delegation: string, signal: AbortSignal, instructions?: string, manifest?: ReturnType<typeof toolSchema>[]) {
+    async submit(input: string, key: string, delegation: string, signal: AbortSignal, instructions?: string, manifest?: ToolManifest) {
       const response = await client.hermes(url, 'submit', signal, decodeBody, { submit: { input, key, delegation, ...(instructions ? { instructions } : {}), ...(manifest ? { manifest } : {}) } })
       if (response.status !== 202) return { status: response.status, runId: null, replayed: false }
       const result = checked(z.object({ run_id: id }), json(response.value))

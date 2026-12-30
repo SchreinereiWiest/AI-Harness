@@ -23,12 +23,12 @@ export const renderRequest = {
   size: z.enum(['512x512', '512x768', '768x512']), steps: z.number().int().min(8).max(28),
 }
 
-export function renderDeployment(compute: ComputeModule): RenderDeployment | undefined {
+export async function renderDeployment(compute: ComputeModule): Promise<RenderDeployment | undefined> {
   try {
     const file = process.env.COMFY_WORKFLOW_FILE
     if (!file || !process.env.APP_ARTIFACT_ROOT) return undefined
     const model = settings.parse(JSON.parse(readFileSync(file, 'utf8')))
-    if (!compute.policy.approvedUrl('comfy', model.url)) return undefined
+    if (!await compute.policy.approvedEndpoint('comfy', model.url)) return undefined
     return { ...model, digest: createHash('sha256').update(JSON.stringify(model.template)).digest('hex') }
   } catch {
     return undefined
@@ -54,7 +54,7 @@ export function createRenderExecutor(compute: ComputeModule, db: Database, clien
   const files = createFileStore(db)
   return async (input: Extract<InferenceRequest, { kind: 'RENDER' }>, job: { id: string; ownerId: string },
     parent: AbortSignal, dispatch: (state: boolean) => void) => {
-    const deployment = permitsRender(input, renderDeployment(compute))
+    const deployment = permitsRender(input, await renderDeployment(compute))
     if (!deployment) throw new RemoteFailure('blocked')
     await assertRenderTurn(db, job.ownerId, input.turnId)
     const start = Date.now()

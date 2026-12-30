@@ -4,6 +4,7 @@
   writeShellApplication,
   closureInfo,
   bubblewrap,
+  openssl,
   hermesVenv,
   hermesRevision,
   sourceRevision,
@@ -18,6 +19,7 @@ let
   python = "${hermesVenv}/bin/python3";
   launcher = writeShellApplication {
     name = project.name;
+    runtimeInputs = [ openssl ];
     text = ''
       export PYTHONPATH=${code}
       exec ${python} -sB -c 'from harness_node_adapter.server import main; main()' \

@@ -1,0 +1,31 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-harness
+spec:
+  template:
+    spec:
+      securityContext:
+        fsGroup: 1000
+      volumes:
+        - name: app-compute-tls
+          secret:
+            secretName: ai-harness-app-compute-tls
+            defaultMode: 0440
+        - name: app-compute-trust
+          configMap:
+            name: replace-app-compute-trust
+      containers:
+        - name: backend
+          ports:
+            - {name: app-compute-tls, containerPort: 5444}
+          env:
+            - {name: SECURITY_APP_COMPUTE_LISTENER, value: '1'}
+            - {name: APP_COMPUTE_HOST, value: 0.0.0.0}
+            - {name: APP_COMPUTE_PORT, value: '5444'}
+            - {name: APP_COMPUTE_CA_FILE, value: /run/harness/app-compute-trust/ca.pem}
+            - {name: APP_COMPUTE_CERT_FILE, value: /run/harness/app-compute/tls.crt}
+            - {name: APP_COMPUTE_KEY_FILE, value: /run/harness/app-compute/tls.key}
+          volumeMounts:
+            - {name: app-compute-tls, mountPath: /run/harness/app-compute, readOnly: true}
+            - {name: app-compute-trust, mountPath: /run/harness/app-compute-trust, readOnly: true}

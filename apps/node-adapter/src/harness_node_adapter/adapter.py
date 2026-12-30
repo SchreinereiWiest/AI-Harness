@@ -11,7 +11,7 @@ from aiohttp import ClientError, web
 
 from . import BRIDGE_PIN
 from .run_context import Binding
-from .gateway import validate_manifest
+from .gateway import signed_manifest, validate_manifest
 from .security import (APP_TOOLS, HEX, MAX_INPUT, TERMINAL, Refusal, bearer, canonical, fingerprint, run_key,
                        single, strict_json, valid_id)
 
@@ -175,7 +175,7 @@ class RunAdapter:
             caps["harness_bridge"] = {"contract": "run-bound-v1", "pin": BRIDGE_PIN, "model_gateway_only": True,
                                        "effective_tools": self.settings.tools, "autonomous_jobs": False,
                                        "run_timeout_seconds": self.settings.timeout, "max_output_tokens": self.settings.output,
-                                       "profile_instructions": True, "tool_manifest": 1}
+                                       "profile_instructions": True, "tool_manifest": 2 if self.settings.manifest_key else 1}
         return web.json_response(caps)
 
     async def toolsets(self, _request):
@@ -199,7 +199,9 @@ class RunAdapter:
                                        len(data["instructions"]) > 4096 or len(data["instructions"].encode("utf-8")) > 8192):
             raise Refusal()
         manifest = None
-        if "tool_manifest" in data:
+        if self.settings.manifest_key:
+            manifest = signed_manifest(data.get("tool_manifest"), self.settings.tools, self.settings.manifest_key, key, proof)
+        elif "tool_manifest" in data:
             manifest = validate_manifest(data["tool_manifest"], self.settings.tools)
         elif APP_TOOLS.intersection(self.settings.tools):
             raise Refusal(400, "manifest_required")
@@ -229,7 +231,7 @@ class RunAdapter:
                 child = None
                 try:
                     child = await self.runtime.start(self.gateway.app(binding))
-                    code, result, _ = await child.json("POST", "/v1/runs", payload=data, key=key)
+                    code, result, _ = await child.json("POST", "/v1/runs", payload={k: v for k, v in data.items() if k != "tool_manifest" or not self.settings.manifest_key}, key=key)
                     if code == 429:
                         self.ledger.refused(key)
                         raise Refusal(429, "runtime_busy")

@@ -1,3 +1,10 @@
+import base64
+import hashlib
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import time
 import asyncio
 import ssl
 from urllib.parse import urlsplit
@@ -31,7 +38,7 @@ def arguments(value, name="demo_status"):
 
 def validate_manifest(raw, allowed):
     if (not isinstance(raw, dict) or set(raw) != {"version", "tools"} or type(raw["version"]) is not int or
-            raw["version"] != 1 or not isinstance(raw["tools"], list) or len(raw["tools"]) > len(allowed) or
+            raw["version"] != 1 or not isinstance(raw["tools"], list) or len(raw["tools"]) > min(8, len(allowed)) or
             len(canonical(raw)) > 12288):
         raise Refusal(400, "manifest_invalid")
     tools = {}
@@ -47,6 +54,38 @@ def validate_manifest(raw, allowed):
             raise Refusal(400, "manifest_invalid")
         tools[spec["name"]] = spec
     return tools
+
+
+def signed_manifest(raw, allowed, key, run, proof):
+    def decode(text):
+        if not isinstance(text, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", text):
+            raise ValueError()
+        return base64.b64decode(text + "=" * (-len(text) % 4), altchars=b"-_", validate=True)
+
+    try:
+        if (not isinstance(raw, dict) or set(raw) != {"version", "payload", "signature"} or raw["version"] != 2 or
+                len(raw["payload"]) > 23500 or len(raw["signature"]) != 86):
+            raise ValueError()
+        payload = decode(raw["payload"])
+        with tempfile.TemporaryDirectory() as work:
+            message, signature = Path(work) / "manifest", Path(work) / "signature"
+            message.write_bytes(payload)
+            signature.write_bytes(decode(raw["signature"]))
+            subprocess.run(("openssl", "pkeyutl", "-verify", "-pubin", "-inkey", str(key), "-rawin", "-in",
+                            str(message), "-sigfile", str(signature)), check=True, capture_output=True, timeout=3)
+        doc = strict_json(payload)
+        if (set(doc) != {"version", "purpose", "run", "delegation", "expires", "catalog", "digest", "tools"} or
+                doc["version"] != 2 or doc["purpose"] != "harness-tools" or doc["run"] != run or
+                doc["delegation"] != hashlib.sha256(proof.encode("ascii")).hexdigest() or
+                type(doc["expires"]) is not int or not time.time() < doc["expires"] < time.time() + 130 or
+                not re.fullmatch(r"[a-f0-9]{64}", doc["catalog"])):
+            raise ValueError()
+        tools = decode(doc["tools"])
+        if len(tools) > 12288 or hashlib.sha256(tools).hexdigest() != doc["digest"]:
+            raise ValueError()
+        return validate_manifest({"version": 1, "tools": strict_json(tools)}, allowed)
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+        raise Refusal(400, "manifest_invalid") from None
 
 
 def offered(call, allowed):

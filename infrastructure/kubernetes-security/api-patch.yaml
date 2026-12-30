@@ -1,0 +1,65 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-harness
+spec:
+  template:
+    spec:
+      volumes:
+        - name: security-tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Mi
+        - name: control-plane-bootstrap
+          secret:
+            secretName: replace-harness-control-plane-bootstrap
+            defaultMode: 0440
+        - name: control-plane-policy
+          configMap:
+            name: replace-harness-control-plane-policy
+        - name: enrollment-tls
+          secret:
+            secretName: ai-harness-enrollment-tls
+            defaultMode: 0440
+        - name: issuer-session
+          secret:
+            secretName: replace-limited-issuer-session
+            defaultMode: 0440
+      containers:
+        - name: backend
+          ports:
+            - name: enrollment-tls
+              containerPort: 5445
+          env:
+            - name: SECURITY_INSTALLATION_FILE
+              value: /run/harness/policy/installation.json
+            - name: SECURITY_ZONES_FILE
+              value: /run/harness/policy/zones.json
+            - name: SECURITY_KEYRING_FILE
+              value: /run/harness/bootstrap/keyring.json
+            - name: SECURITY_ISSUER_FILE
+              value: /run/harness/policy/issuer.json
+            - name: SECURITY_ISSUER_CA_FILE
+              value: /run/harness/policy/issuer-ca.pem
+            - name: SECURITY_ISSUER_TOKEN_FILE
+              value: /run/harness/issuer/token
+            - name: SECURITY_NODE_CA_FILE
+              value: /run/harness/policy/node-ca.pem
+            - name: SECURITY_DESIRED_KEY_FILE
+              value: /run/harness/bootstrap/control-plane-ed25519.pem
+            - name: SECURITY_ENROLLMENT_HOST
+              value: 0.0.0.0
+            - name: SECURITY_ENROLLMENT_PORT
+              value: '5445'
+            - name: SECURITY_ENROLLMENT_CERT_FILE
+              value: /run/harness/enrollment/tls.crt
+            - name: SECURITY_ENROLLMENT_KEY_FILE
+              value: /run/harness/enrollment/tls.key
+            - name: AGENT_GATEWAY_CLIENT_CA_FILE
+              value: /run/harness/policy/node-ca.pem
+          volumeMounts:
+            - {name: security-tmp, mountPath: /tmp}
+            - {name: control-plane-bootstrap, mountPath: /run/harness/bootstrap, readOnly: true}
+            - {name: control-plane-policy, mountPath: /run/harness/policy, readOnly: true}
+            - {name: issuer-session, mountPath: /run/harness/issuer, readOnly: true}
+            - {name: enrollment-tls, mountPath: /run/harness/enrollment, readOnly: true}

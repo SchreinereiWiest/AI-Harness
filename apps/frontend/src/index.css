@@ -602,3 +602,35 @@ details summary { cursor: pointer; }
   .assistant-controls > select { flex: 1; min-width: 5rem; max-width: none; }
   .voice-panel .voice-record { width: 100%; }
 }
+
+.security-section, .security-fields, .security-grid {
+  display: grid;
+  gap: var(--gap, 1rem);
+}
+
+.security-fields {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-inline-size: 0;
+}
+
+.security-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+}
+
+.security-service summary, .security-service dd, .security-list, .security-fingerprint {
+  overflow-wrap: anywhere;
+}
+
+.security-list {
+  padding-inline-start: 1.25rem;
+}
+
+.security-list li {
+  margin-block: .5rem;
+}
+
+.security-fingerprint {
+  font-family: monospace;
+}

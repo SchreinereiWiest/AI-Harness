@@ -1,0 +1,31 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ai-harness-worker
+spec:
+  template:
+    spec:
+      securityContext:
+        fsGroup: 1000
+      volumes:
+        - name: control-plane-bootstrap
+          secret:
+            secretName: replace-harness-control-plane-bootstrap
+            defaultMode: 0440
+        - name: control-plane-policy
+          configMap:
+            name: replace-harness-control-plane-policy
+      containers:
+        - name: worker
+          env:
+            - name: SECURITY_INSTALLATION_FILE
+              value: /run/harness/policy/installation.json
+            - name: SECURITY_ZONES_FILE
+              value: /run/harness/policy/zones.json
+            - name: SECURITY_KEYRING_FILE
+              value: /run/harness/bootstrap/keyring.json
+            - name: SECURITY_NODE_CA_FILE
+              value: /run/harness/policy/node-ca.pem
+          volumeMounts:
+            - {name: control-plane-bootstrap, mountPath: /run/harness/bootstrap, readOnly: true}
+            - {name: control-plane-policy, mountPath: /run/harness/policy, readOnly: true}

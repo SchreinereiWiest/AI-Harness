@@ -58,9 +58,9 @@ function parse<S extends z.ZodType>(schema: S, value: unknown): z.infer<S> {
 }
 
 export function cpDelegation(target: AppTarget, grant: AppGrant, operation: CpOperation, run: string, step: string,
-  body: string, env: NodeJS.ProcessEnv = process.env, now = Math.floor(Date.now() / 1000)) {
+  body: string, env: NodeJS.ProcessEnv = process.env, now = Math.floor(Date.now() / 1000), managedKey?: string) {
   const config = target.cp
-  const pem = config && env[config.keyEnv]
+  const pem = target.managed ? managedKey : config?.keyEnv && env[config.keyEnv]
   if (!config || !pem || grant.tenant !== config.tenant || !uuid.safeParse(run).success || !uuid.safeParse(step).success) {
     throw new ApiError(403, 'APP_UNAUTHORIZED', 'The application identity has no verified delegation.')
   }
@@ -180,7 +180,11 @@ function mutationArguments(name: CpDraftTool, input: unknown) {
   }
 }
 
-export function createConnectors(transport = createAppTransport()) {
+export function createConnectors(transport = createAppTransport(), managedDelegation?: (target: AppTarget) => Promise<string | undefined>) {
+  async function delegate(target: AppTarget, grant: AppGrant, scope: CpOperation, origin: { run: string; step: string }, body: string) {
+    const key = target.managed && await managedDelegation?.(target)
+    return cpDelegation(target, grant, scope, origin.run, origin.step, body, undefined, undefined, key || undefined)
+  }
   async function probe(target: AppTarget, signal: AbortSignal) {
     if (target.type === 'CP') {
       const value = parse(cpCapabilities, await transport.cp(target, 'integration.capabilities.read', signal))
@@ -204,7 +208,7 @@ export function createConnectors(transport = createAppTransport()) {
       if (!approved) return parse(operation.output, mock(name, input, origin.step, now, false))
       const readDraft = async (scope: CpOperation, body: object) => {
         const bytes = JSON.stringify(body)
-        const signed = cpDelegation(target, grant, scope, origin.run, origin.step, bytes)
+        const signed = await delegate(target, grant, scope, origin, bytes)
         const value = parse(cpDraft, await transport.cp(target, scope, signal, bytes, signed))
         if (value.dataPolicy.source !== scope || value.dataPolicy.classification !== 'CONFIDENTIAL' ||
             value.draft.runId !== origin.run) throw contract()
@@ -220,7 +224,7 @@ export function createConnectors(transport = createAppTransport()) {
             const body = JSON.stringify({ search, limit: 10 })
             const lookup = 'customers.search.basic'
             const checked = parse(cpCustomers, await transport.cp(target, lookup, signal, body,
-              cpDelegation(target, grant, lookup, origin.run, origin.step, body)))
+              await delegate(target, grant, lookup, origin, body)))
             if (checked.dataPolicy.source !== lookup || checked.dataPolicy.classification !== 'PERSONAL') throw contract()
             const existing = checked.items.some(item =>
               (item.companyName || [item.firstName, item.lastName].filter(Boolean).join(' ')).trim().localeCompare(search, 'de', { sensitivity: 'base' }) === 0)
@@ -316,7 +320,7 @@ export function createConnectors(transport = createAppTransport()) {
         name === 'cp_team_tasks' ? { view: 'accessible', status: 'active' } : {}) })
     const scope = operations[name].scope
     if (!isCpOperation(scope)) throw contract()
-    const signed = cpDelegation(target, grant, scope, origin.run, origin.step, body)
+    const signed = await delegate(target, grant, scope, origin, body)
     const raw = await transport.cp(target, scope, signal, body, signed)
     if (name === 'cp_daily_briefing') {
       const value = parse(cpBriefing, raw)
