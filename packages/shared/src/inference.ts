@@ -59,11 +59,11 @@ export type InferenceRequest = JobSelection & (
   | { kind: 'VISION'; contract: 'ollama-vision-v1'; image: ArtifactInputRef; outputTokens: number }
 )
 
-export type AgentToolCall = { id: string; name: string; arguments: Record<string, string | number | boolean | string[]> }
+export type AgentToolCall = { id: string; name: string; arguments: Record<string, string | number | boolean | string[] | Record<string, string | number>[]> }
 export type AgentMessage = ChatMessage | { role: 'assistant'; content: string; calls: AgentToolCall[] } |
   { role: 'tool'; content: string; callId: string; name: string }
 export type AgentModelRequest = JobSelection & {
-  kind: 'CHAT'; agent: true; messages: AgentMessage[]; outputTokens: number; thinking: boolean; tools: string[]; localOnly?: true
+  kind: 'CHAT'; agent: true; messages: AgentMessage[]; outputTokens: number; thinking: boolean; tools: string[]; localOnly?: true; allowedNodes?: string[]
 }
 export type ScheduledInference = InferenceRequest | AgentModelRequest
 

@@ -200,7 +200,10 @@ class RunAdapter:
             raise Refusal()
         manifest = None
         if self.settings.manifest_key:
-            manifest = signed_manifest(data.get("tool_manifest"), self.settings.tools, self.settings.manifest_key, key, proof)
+            allowed = set(self.settings.tools)
+            if self.settings.signed_application_tools:
+                allowed.update(APP_TOOLS)
+            manifest = signed_manifest(data.get("tool_manifest"), allowed, self.settings.manifest_key, key, proof)
         elif "tool_manifest" in data:
             manifest = validate_manifest(data["tool_manifest"], self.settings.tools)
         elif APP_TOOLS.intersection(self.settings.tools):

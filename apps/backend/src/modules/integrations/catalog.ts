@@ -1,9 +1,10 @@
 import { z } from 'zod'
+import { isTradingTool, tradingTools } from './trading.js'
 
-export const appType = z.enum(['CP', 'DESIGN', 'HOME'])
+export const appType = z.enum(['CP', 'DESIGN', 'HOME', 'TRADING', 'GENERIC'])
 export type AppType = z.infer<typeof appType>
 export const appMode = z.enum(['MOCK', 'TEST', 'LIVE'])
-export const profileFor = { CP: 'firma', DESIGN: 'design', HOME: 'home' } as const
+export const profileFor = { CP: 'firma', DESIGN: 'design', HOME: 'home', TRADING: 'trading' } as const
 const label = z.string().trim().min(1).max(200)
 const uuid = z.uuid()
 const date = z.iso.date()
@@ -32,7 +33,38 @@ const cpDraftReceipt = z.strictObject({
 })
 const read = { version: 1, effect: 'read', dataClass: 'INTERNAL', approval: false } as const
 
+const sha256 = z.string().regex(/^[a-f0-9]{64}$/)
+const designDraft = z.union([syntheticDraft, z.strictObject({ ...source, state: z.literal('draft'), reference: uuid })])
+
 export const operations = {
+  ...tradingTools,
+  design_library_metadata: {
+    ...read, app: 'DESIGN', scope: 'library.read.metadata', description: 'Listet freigegebene Bildmetadaten im ausgewählten Designprojekt.',
+    input: z.strictObject({ projectId: uuid, imageId: uuid.optional(), after: uuid.optional() }),
+    output: z.strictObject({ ...source, images: z.array(z.strictObject({ id: uuid, title: z.string().max(512).nullable(),
+      projectId: uuid, policyRevision: z.number().int().positive() })).max(20), nextCursor: uuid.nullable() }),
+  },
+  design_library_search: {
+    ...read, app: 'DESIGN', scope: 'library.search', description: 'Sucht im freigegebenen Designprojekt nach Titeln, Tags und Aliasen.',
+    input: z.strictObject({ projectId: uuid, query: z.string().trim().min(2).max(64).regex(/^[\p{L}\p{N} ,.'-]+$/u), after: uuid.optional() }),
+    output: z.strictObject({ ...source, images: z.array(z.strictObject({ id: uuid, title: z.string().max(512).nullable(),
+      projectId: uuid, policyRevision: z.number().int().positive() })).max(20), nextCursor: uuid.nullable() }),
+  },
+  design_tag_draft: {
+    ...read, app: 'DESIGN', scope: 'tags.draft', effect: 'draft', approval: true,
+    description: 'Speichert vorgeschlagene Tags als prüfbaren Entwurf für eine bekannte Bildrevision.',
+    input: z.strictObject({ projectId: uuid, imageId: uuid, assetRevision: z.number().int().positive(), contentHash: sha256,
+      tagIds: z.array(uuid).min(1).max(15).refine(tags => new Set(tags).size === tags.length) }),
+    output: designDraft,
+  },
+  design_import_manifest: {
+    ...read, app: 'DESIGN', scope: 'import.draft', effect: 'draft', approval: true,
+    description: 'Speichert eine Importliste mit Dateimetadaten zur fachlichen Prüfung.',
+    input: z.strictObject({ projectId: uuid, items: z.array(z.strictObject({ name: z.string().trim().min(1).max(100),
+      contentHash: sha256, byteSize: z.number().int().positive(),
+      mimeType: z.enum(['image/avif', 'image/jpeg', 'image/png', 'image/webp']) })).min(1).max(12) }),
+    output: designDraft,
+  },
   cp_daily_briefing: {
     ...read, app: 'CP', dataClass: 'CONFIDENTIAL', scope: 'integration.daily_briefing', description: 'Liest das freigegebene Firmenbriefing für einen Tag.',
     input: z.strictObject({ date: date.optional() }),
@@ -194,9 +226,10 @@ export function isAppOperation(value: string): value is AppOperation {
   return Object.hasOwn(operations, value)
 }
 
-export const appScopes = (type: AppType) => Object.values(operations).filter(operation => operation.app === type)
-  .map(operation => operation.scope)
+export const appScopes = (type: AppType) => type === 'GENERIC' ? ['health.read'] : [...new Set(Object.values(operations).filter(operation => operation.app === type)
+  .map(operation => operation.scope))]
 export const hasWireOperation = (name: AppOperation) =>
+  isTradingTool(name) || name === 'design_library_metadata' || name === 'design_library_search' || name === 'design_tag_draft' || name === 'design_import_manifest' ||
   name === 'cp_daily_briefing' || name === 'cp_project_status' || name === 'cp_customer_search' || name === 'cp_own_tasks' || name === 'cp_team_tasks' ||
   name === 'cp_own_calendar' || name === 'cp_company_calendar' || name === 'cp_projects' || name === 'home_state' || name === 'home_forecast' ||
   isCpDraft(name) || name === 'cp_project_commit' || name === 'home_light_set'

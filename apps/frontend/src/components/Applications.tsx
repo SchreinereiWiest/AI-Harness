@@ -4,7 +4,7 @@ import { api } from '../api'
 import { usePolling } from '../hooks/usePolling'
 import { ErrorState, LoadingState } from './States'
 
-const names: Record<ApplicationType, string> = { CP: 'Carpenters Production', DESIGN: 'Möbel Design Suite', HOME: 'Home Assistant' }
+const names: Record<ApplicationType, string> = { CP: 'Carpenters Production', DESIGN: 'Möbel Design Suite', HOME: 'Home Assistant', TRADING: 'TradingCockpit', GENERIC: 'Generischer HTTPS-Dienst' }
 const states: Record<string, string> = {
   DISABLED: 'Deaktiviert', UNCHECKED: 'Prüfung ausstehend', UNCONFIGURED: 'Nicht konfiguriert', OFFLINE: 'Offline',
   UNAUTHORIZED: 'Zugriff verweigert', CONTRACT_MISMATCH: 'Vertrag stimmt nicht überein', MOCK_READY: 'Testdaten verfügbar',

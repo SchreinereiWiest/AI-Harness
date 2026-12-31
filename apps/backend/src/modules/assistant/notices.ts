@@ -27,7 +27,7 @@ async function events(db: Database, ownerId: string, setting: WorkspacePreferenc
   const statuses = [...(setting.completed ? ['SUCCEEDED' as const] : []),
     ...(setting.failed ? ['FAILED' as const, 'INTERRUPTED' as const] : [])]
   const [jobs, runs, approvals] = await Promise.all([
-    db.inferenceJob.findMany({ where: { ownerId, agentStep: null, finishedAt: { gte: cutoff }, status: { in: statuses } },
+    db.inferenceJob.findMany({ where: { ownerId, agentStep: null, appArtifactGrant: null, finishedAt: { gte: cutoff }, status: { in: statuses } },
       orderBy: { finishedAt: 'desc' }, take: 100,
       select: { id: true, status: true, finishedAt: true, conversationTurn: { select: { conversationId: true } } } }),
     db.agentRun.findMany({ where: { session: { ownerId }, finishedAt: { gte: cutoff }, status: { in: statuses } },

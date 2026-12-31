@@ -19,7 +19,7 @@ export interface ProviderUsage {
 
 type ProviderResult = { text: string | null; embeddings: number[][] | null; usage: ProviderUsage; toolCalls?: AgentToolCall[] }
 type Hooks = { delta: (text: string) => Promise<void>; dispatched: () => void }
-export type ProviderExecution = { keepAliveSeconds?: number; timeoutMs?: number; ownerId?: string }
+export type ProviderExecution = { keepAliveSeconds?: number; timeoutMs?: number; ownerId?: string; jobId?: string }
 
 export interface InferenceProvider {
   readonly capabilities: readonly JobKind[]
@@ -142,7 +142,7 @@ export async function readEmbeddings(body: AsyncIterable<Buffer>, count: number)
 }
 
 export function createOllamaInference(client: Pick<TargetClient, 'infer'>, config: InferenceConfig,
-  loadImage?: (ref: ArtifactInputRef, owner: string) => Promise<Buffer>): InferenceProvider {
+  loadImage?: (ref: ArtifactInputRef, owner: string, jobId?: string) => Promise<Buffer>): InferenceProvider {
   const defaults = {
     connect: config.INFERENCE_CONNECT_MS, header: config.INFERENCE_HEADER_MS,
     idle: config.INFERENCE_IDLE_MS, total: config.INFERENCE_TOTAL_MS,
@@ -163,7 +163,7 @@ export function createOllamaInference(client: Pick<TargetClient, 'infer'>, confi
       if (input.kind === 'RENDER' || input.kind === 'MULTIMODAL_EMBED') throw new RemoteFailure('blocked')
       if (input.kind === 'VISION') {
         if (!loadImage || !execution?.ownerId || !input.model.digest) throw new RemoteFailure('blocked')
-        const image = await loadImage(input.image, execution.ownerId).catch(() => { throw new RemoteFailure('blocked') })
+        const image = await loadImage(input.image, execution.ownerId, execution.jobId).catch(() => { throw new RemoteFailure('blocked') })
         signal.throwIfAborted()
         return client.infer(url, 'chat', {
           model, stream: false, think: false, format: z.toJSONSchema(visionResult),
@@ -178,7 +178,7 @@ export function createOllamaInference(client: Pick<TargetClient, 'infer'>, confi
           if ('error' in raw || !response.success) throw new RemoteFailure('invalid_response')
           const parsed = visionResult.safeParse(jsonObject(response.data.message.content))
           if (!parsed.success) throw new RemoteFailure('invalid_response')
-          await loadImage(input.image, execution.ownerId!).catch(() => { throw new RemoteFailure('blocked') })
+          await loadImage(input.image, execution.ownerId!, execution.jobId).catch(() => { throw new RemoteFailure('blocked') })
           return { text: JSON.stringify({ ...parsed.data, contract: visionVersion, modelDigest: input.model.digest }),
             embeddings: null, usage: providerUsage(raw) }
         }, hooks.dispatched, true)

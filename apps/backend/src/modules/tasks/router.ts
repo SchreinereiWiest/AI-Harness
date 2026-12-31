@@ -48,7 +48,8 @@ function roots(scope: TaskScope, user: User) {
         NULL::uuid AS session_id, ${global ? Prisma.sql`NULL::uuid` : Prisma.sql`t."conversationId"`} AS "conversationId"
       FROM "InferenceJob" j LEFT JOIN "ConversationTurn" t ON t."jobId" = j.id
       WHERE NOT EXISTS (SELECT 1 FROM "AgentStep" s WHERE s."jobId" = j.id)
-        ${global ? Prisma.empty : Prisma.sql`AND j."ownerId" = ${user.id}::uuid`}
+        ${global ? Prisma.empty : Prisma.sql`AND j."ownerId" = ${user.id}::uuid
+          AND NOT EXISTS (SELECT 1 FROM "AppComputeArtifactGrant" g WHERE g."jobId" = j.id)`}
       UNION ALL
       SELECT 'run', r.id, a.name, 'AGENT', CASE WHEN t.id IS NULL THEN 'agent' ELSE 'assistant' END,
         r.status::text, r.reason, r."createdAt", r."startedAt", r."finishedAt", NULL::text,
@@ -129,7 +130,7 @@ async function details(db: Database, refs: string[], scope: TaskScope, user: Use
     }
   }
   const [jobRows, runRows] = await Promise.all([
-    jobs.length ? db.inferenceJob.findMany({ where: { id: { in: jobs }, ownerId: own ? user.id : undefined },
+    jobs.length ? db.inferenceJob.findMany({ where: { id: { in: jobs }, ownerId: own ? user.id : undefined, ...(own ? { appArtifactGrant: null } : {}) },
       select: { ...metadata, conversationTurn: turn } }) : [],
     runs.length ? db.agentRun.findMany({ where: { id: { in: runs }, session: own ? { ownerId: user.id } : undefined },
       include: { ...runDetails, conversationTurn: turn } }) : [],

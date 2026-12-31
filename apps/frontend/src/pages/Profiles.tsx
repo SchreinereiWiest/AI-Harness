@@ -6,6 +6,12 @@ import { usePolling } from '../hooks/usePolling'
 import { ErrorState, LoadingState } from '../components/States'
 
 const modes = { DIRECT: 'Schnell', ANALYSIS: 'Analyse', CREATIVE: 'Kreativ', AGENT: 'Agent' } as const
+const classes = ['PUBLIC', 'INTERNAL', 'PERSONAL', 'CONFIDENTIAL', 'RESTRICTED'] as const
+const codes = (value: FormDataEntryValue | null) => String(value ?? '').split(/[\s,]+/).filter(Boolean)
+const limits = [
+  ['contextTokens', 'Kontext (Tokens)', 1024, 65536], ['runtimeMs', 'Laufzeit (ms)', 30000, 900000],
+  ['modelCalls', 'Modellaufrufe', 1, 12], ['toolCalls', 'Werkzeugaufrufe', 0, 8],
+] as const
 const blank: AssistantProfile = { id: '', version: 0, name: '', description: '', enabled: true, modes: ['DIRECT'], models: [], systemPrompt: '' }
 
 export function Profiles() {
@@ -45,7 +51,17 @@ export function Profiles() {
         <strong>{row.name}</strong><small>{row.enabled ? 'Aktiv' : 'Deaktiviert'} · Version {row.version}</small></button>)}</section>
       {draft && <section className="panel settings-panel"><h2>{draft.version ? draft.name : 'Neues Profil'}</h2>
         {error !== undefined && <ErrorState error={error} />}
-        <form className="node-form" onSubmit={(event) => { event.preventDefault(); void save(draft) }}>
+        <form className="node-form" onSubmit={(event) => {
+          event.preventDefault()
+          const fields = new FormData(event.currentTarget)
+          const integrations = codes(fields.get('integrationIds'))
+          const tools = codes(fields.get('tools'))
+          const dataClasses = classes.filter(value => fields.has(value))
+          const policy = { ...draft.policy, integrationIds: integrations.length ? integrations : undefined,
+            tools: tools.length ? tools : undefined, dataClasses: dataClasses.length ? dataClasses : undefined,
+            allowDrafts: fields.has('denyDrafts') ? false : undefined, allowWrites: fields.has('denyWrites') ? false : undefined }
+          void save({ ...draft, policy })
+        }}>
           <div className="inference-controls">
             <label>Kennung<input required pattern="[a-z][a-z0-9-]{0,47}" value={draft.id} readOnly={Boolean(draft.version)}
               onChange={(e) => setDraft({ ...draft, id: e.currentTarget.value })} /></label>
@@ -78,6 +94,23 @@ export function Profiles() {
             <label>Maximale Ausgabe (Tokens)<input type="number" min={1} max={16384} value={draft.maxOutput ?? ''}
               onChange={(e) => setDraft({ ...draft, maxOutput: Number(e.currentTarget.value) || undefined })} /></label>
           </div>
+          <fieldset key={draft.id + ':' + draft.version}><legend>Agent-Freigaben und Budgets</legend>
+            <label>Erlaubte Integrations-IDs<textarea name="integrationIds" rows={2}
+              defaultValue={draft.policy?.integrationIds?.join(', ') ?? ''} /></label>
+            <label>Erlaubte Werkzeug-IDs<textarea name="tools" rows={2} defaultValue={draft.policy?.tools?.join(', ') ?? ''} /></label>
+            <label className="checkbox-field"><input type="checkbox" name="denyDrafts" defaultChecked={draft.policy?.allowDrafts === false} /> Entwürfe sperren</label>
+            <label className="checkbox-field"><input type="checkbox" name="denyWrites" defaultChecked={draft.policy?.allowWrites === false} /> Schreiboperationen sperren</label>
+            <p>Zulässige Datenklassen</p>
+            {classes.map(value => <label key={value} className="checkbox-field"><input type="checkbox"
+              name={value} defaultChecked={draft.policy?.dataClasses?.includes(value) ?? false} /> {value}</label>)}
+            <div className="inference-controls">
+              {limits.map(([key, label, min, max]) => <label key={key}>{label}<input type="number" min={min} max={max}
+                value={draft.policy?.[key] ?? ''} onChange={(event) => {
+                  const value = event.currentTarget.value
+                  setDraft({ ...draft, policy: { ...draft.policy, [key]: value === '' ? undefined : Number(value) } })
+                }} /></label>)}
+            </div>
+          </fieldset>
           <button type="submit" className="button primary" disabled={busy || !draft.modes.length}>Profil speichern</button>
         </form>
         <details><summary>Vorschau mit Testeingabe</summary>

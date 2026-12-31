@@ -2,13 +2,15 @@ import { randomUUID, randomBytes, createCipheriv, createDecipheriv, createPrivat
 import { z } from 'zod'
 import type { CredentialKind, ServiceCredential, ServiceIdentity } from '../../../generated/prisma/client.js'
 import type { Database } from '../../db/client.js'
+import { designPending } from './pairing/design-protocol.js'
 import { ApiError } from '../../http/errors.js'
 import { audit, conflict, invalid, securityBootstrap, unavailable, type SecurityDb } from './bootstrap.js'
 
 export const credentialKinds = ['APP_BEARER', 'COMPUTE_BEARER', 'GATEWAY_BEARER', 'DELEGATION_KEY', 'TLS_CLIENT_KEY', 'CA_TRUST'] as const
 const bearer = /^[\x21-\x7e]{1,2048}$/
+const rotationBundle = z.object({ tls: z.string().max(23000), token: z.string().regex(bearer) })
 export const tlsClientBundle = z.strictObject({ key: z.string().max(8000), certificate: z.string().max(15000) })
-export const credentialMetadata = { id: true, serviceId: true, kind: true, revision: true, expiresAt: true, revokedAt: true } as const
+export const credentialMetadata = { id: true, serviceId: true, kind: true, revision: true, expiresAt: true, revokedAt: true, createdAt: true, lastUsedAt: true } as const
 type Binding = Pick<ServiceIdentity, 'id' | 'tenant' | 'kind'>
 type Envelope = Pick<ServiceCredential, 'id' | 'kind' | 'revision' | 'expiresAt' | 'keyId' | 'nonce' | 'tag' | 'ciphertext'>
 
@@ -38,15 +40,26 @@ export function unseal(key: string | undefined, installation: string, service: B
 
 export function validateCredential(service: Binding, kind: CredentialKind, value: string) {
   try {
-    if (kind === 'APP_BEARER' && ['APP_CP', 'APP_HOME', 'APP_DESIGN'].includes(service.kind) && bearer.test(value)) return
+    if (kind === 'APP_BEARER' && ['APP_CP', 'APP_HOME', 'APP_DESIGN', 'APP_TRADING', 'APP_GENERIC'].includes(service.kind) && bearer.test(value)) return
     if (kind === 'COMPUTE_BEARER' && service.kind.startsWith('COMPUTE_') && bearer.test(value)) return
     if (kind === 'GATEWAY_BEARER' && service.kind === 'COMPUTE_HERMES' && /^[a-f0-9]{64}$/.test(value)) return
-    if (kind === 'DELEGATION_KEY' && service.kind === 'APP_CP' && createPrivateKey(value).asymmetricKeyType === 'ed25519') return
-    if (kind === 'TLS_CLIENT_KEY' && /^APP_(CP|HOME|DESIGN)$/.test(service.kind)) {
+    if (((kind === 'DELEGATION_KEY' && ['APP_CP', 'APP_DESIGN', 'APP_TRADING'].includes(service.kind)) ||
+        (kind === 'CP_PAIRING_PROOF' && service.kind === 'APP_CP')) && createPrivateKey(value).asymmetricKeyType === 'ed25519') return
+    if (kind === 'TLS_CLIENT_KEY' && /^APP_(CP|HOME|DESIGN|TRADING|GENERIC)$/.test(service.kind)) {
       const pair = tlsClientBundle.parse(JSON.parse(value))
       const leaf = new X509Certificate(pair.certificate)
       if (!leaf.ca && leaf.checkPrivateKey(createPrivateKey(pair.key)) &&
           leaf.keyUsage?.includes('1.3.6.1.5.5.7.3.2') && leaf.validToDate > new Date()) return
+    }
+    if (kind === 'APP_COMPUTE_DELIVERY' && service.kind === 'APP_COMPUTE_CLIENT' &&
+        z.object({ token: z.string().regex(/^[A-Za-z0-9_-]{43}$/), generation: z.number().int().positive() })
+          .safeParse(JSON.parse(value)).success) return
+    if (kind === 'DESIGN_PAIRING' && service.kind === 'APP_DESIGN' &&
+        designPending.safeParse(JSON.parse(value)).success) return
+    if (kind === 'CP_ROTATION' && service.kind === 'APP_CP' || kind === 'TRADING_ROTATION' && service.kind === 'APP_TRADING') {
+      const staged = rotationBundle.parse(JSON.parse(value))
+      validateCredential(service, 'TLS_CLIENT_KEY', staged.tls)
+      return
     }
     if (kind === 'CA_TRUST' && /^(APP|COMPUTE)_/.test(service.kind)) {
       const certs = value.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g)
@@ -64,7 +77,7 @@ export const credentialInput = z.strictObject({
 
 export function vault(db: SecurityDb, env = process.env) {
   const bootstrap = securityBootstrap(db, env)
-  async function write(service: Binding, input: z.infer<typeof credentialInput>, actorId?: string) {
+  async function write(service: Binding, input: Omit<z.infer<typeof credentialInput>, 'kind'> & { kind: CredentialKind }, actorId?: string) {
     const installation = await bootstrap.installation()
     const ring = bootstrap.keyring()
     validateCredential(service, input.kind, input.value)
@@ -80,7 +93,7 @@ export function vault(db: SecurityDb, env = process.env) {
         id: current?.id ?? randomUUID(), kind: input.kind, revision: input.revision + 1, expiresAt, keyId: ring.current,
       }, clear)
     } finally { clear.fill(0) }
-    const data = { ...encrypted, serviceId: service.id, revokedAt: null }
+    const data = { ...encrypted, serviceId: service.id, revokedAt: null, lastUsedAt: null }
     if (!current) {
       if (!(await db.serviceCredential.createMany({ data, skipDuplicates: true })).count) throw conflict()
     } else if (!(await db.serviceCredential.updateMany({ where: { id: current.id, revision: current.revision }, data })).count) {
@@ -90,7 +103,7 @@ export function vault(db: SecurityDb, env = process.env) {
     return db.serviceCredential.findUniqueOrThrow({ where, select: credentialMetadata })
   }
 
-  async function revoke(serviceId: string, id: string, revision: number, actorId: string) {
+  async function revoke(serviceId: string, id: string, revision: number, actorId?: string) {
     await bootstrap.installation()
     const updated = await db.serviceCredential.updateMany({
       where: { serviceId, id, revision, revokedAt: null },
@@ -115,6 +128,12 @@ export function vault(db: SecurityDb, env = process.env) {
       const clear = unseal(Object.hasOwn(ring.keys, credential.keyId) ? ring.keys[credential.keyId] : undefined, installation.id, service, credential)
       try { result.set(credential.kind, clear.toString('utf8')) } finally { clear.fill(0) }
     }
+    const now = new Date()
+    const due = service.credentials.filter(entry => !entry.lastUsedAt || +now - +entry.lastUsedAt >= 300_000)
+    if (due.length) await db.serviceCredential.updateMany({
+      where: { serviceId, revokedAt: null, OR: due.map(({ id, revision }) => ({ id, revision })) },
+      data: { lastUsedAt: now },
+    })
     return result
   }
 

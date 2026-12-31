@@ -12,6 +12,10 @@ const stateLabel: Record<SecurityState, string> = {
 }
 const tests: Record<string, string> = {
   VERIFIED: 'Bestätigt', STALE: 'Heartbeat fehlt', CONTRACT_PENDING: 'Partnervertrag ausstehend',
+  CP_PREPARED: 'Einladung vorbereitet', CP_CLAIMED: 'Carpenters-Freigabe ausstehend',
+  CP_PROVISIONED: 'Credential hinterlegt', CP_VERIFIED: 'Carpenters-Aktivierung ausstehend', CP_ACTIVE: 'Kopplung aktiv',
+  DESIGN_PREPARED: 'Design-Kopplung vorbereitet', DESIGN_PAIRED: 'Design Suite gekoppelt',
+  TRADING_PREPARED: 'Trading-Zertifikat bereit', TRADING_CLAIMED: 'Trading-Freigabe ausstehend', TRADING_PAIRED: 'TradingCockpit gekoppelt',
   UNAVAILABLE: 'Dienst nicht erreichbar oder Vertrag ungültig', UNAUTHORIZED: 'Zugang abgelehnt',
 }
 
@@ -63,7 +67,7 @@ function CreateService({ snapshot, busy, run }: {
         endpoint: value(data, 'endpoint'), nodeId: value(data, 'nodeId') || undefined, zone: zoneEntry.id,
         kind: selectedKind, password: password(data),
         app: type ? { type, allowLive: data.has('allowLive'), allowForecast: type === 'HOME' && data.has('allowForecast'),
-          allowDeviceActions: type === 'HOME' && data.has('allowDeviceActions'), clientTls: data.has('clientTls'), cp: account } : undefined,
+          allowDeviceActions: type === 'HOME' && data.has('allowDeviceActions'), clientTls: data.has('clientTls'), healthPath: value(data, 'healthPath') || undefined, cp: account } : undefined,
       })
     })}>
       <div className="security-grid">
@@ -75,7 +79,7 @@ function CreateService({ snapshot, busy, run }: {
         </select></label>
         <label>Interne Kennung<input name="ref" required pattern="[a-z][a-z0-9\-]{0,47}" /></label>
         <label>Name<input name="name" required maxLength={100} /></label>
-        <label>Mandant<input name="tenant" placeholder="installation" required={type === 'CP'} /></label>
+        <label>Mandant<input name="tenant" placeholder="installation" required={type === 'CP' || type === 'DESIGN' || type === 'TRADING'} /></label>
         {!type && <label>{selectedKind === 'NODE' ? 'Vorhandene Compute-UUID (optional)' : 'Registrierte Node-UUID'}
           <input name="nodeId" required={selectedKind !== 'NODE'} list="security-nodes" /></label>}
         <label>HTTPS-Endpunkt<input name="endpoint" type="url" required placeholder={'https://dienst.' + zoneEntry.dnsSuffix} /></label>
@@ -84,6 +88,7 @@ function CreateService({ snapshot, busy, run }: {
         <option key={entry.id} value={entry.nodeId ?? ''}>{entry.name}</option>)}</datalist>
       {type && <label className="checkbox-field"><input name="clientTls" type="checkbox" /> Eigenes Client-Zertifikat verwenden</label>}
       {type && <label className="checkbox-field"><input name="allowLive" type="checkbox" /> Livebetrieb beantragen</label>}
+      {type === 'GENERIC' && <label>Statuspfad<input name="healthPath" placeholder="/health" /></label>}
       {type === 'HOME' && <>
         <label className="checkbox-field"><input name="allowForecast" type="checkbox" /> Vorhersagen lesen</label>
         <label className="checkbox-field"><input name="allowDeviceActions" type="checkbox" /> Geräteaktionen für Prüfmodus zulassen</label>
@@ -105,6 +110,7 @@ function Credentials({ service, busy, timestamp, run }: {
   service: ServiceIdentityView; busy: boolean; timestamp: string; run: (operation: Operation) => Operation;
 }) {
   const kinds = service.kind === 'APP_CP' ? ['APP_BEARER', 'DELEGATION_KEY', 'CA_TRUST']
+    : ['APP_DESIGN', 'APP_TRADING'].includes(service.kind) ? ['CA_TRUST']
     : service.kind.startsWith('APP_') ? ['APP_BEARER', 'CA_TRUST']
     : service.kind === 'COMPUTE_HERMES' ? ['COMPUTE_BEARER', 'GATEWAY_BEARER'] : ['COMPUTE_BEARER']
   const [kind, setKind] = useState(kinds[0]!)
@@ -112,6 +118,7 @@ function Credentials({ service, busy, timestamp, run }: {
     <summary>Zugänge</summary>
     {service.credentials.length > 0 && <ul className="security-list">
       {service.credentials.map(entry => <li key={entry.id}>{entry.kind} · Revision {entry.revision}
+        {entry.createdAt && ` · Erstellt ${stamp(entry.createdAt)}`}{entry.lastUsedAt && ` · Verwendet ${stamp(entry.lastUsedAt)}`}
         {entry.revokedAt ? ' · Widerrufen' : entry.expiresAt ? ' · Gültig bis ' + stamp(entry.expiresAt) : ''}
         {!entry.revokedAt && entry.expiresAt && Date.parse(entry.expiresAt) - Date.parse(timestamp) < 86400000 &&
           <strong>{Date.parse(entry.expiresAt) <= Date.parse(timestamp) ? ' · Abgelaufen' : ' · Läuft in weniger als 24 Stunden ab'}</strong>}
@@ -144,12 +151,60 @@ function Credentials({ service, busy, timestamp, run }: {
   </details>
 }
 
-function Service({ service, busy, issuer, timestamp, run, onExchange }: {
-  service: ServiceIdentityView; busy: boolean; issuer: boolean; timestamp: string; run: (operation: Operation) => Operation;
+function Service({ service, busy, issuer, appIssuer, timestamp, run, onExchange }: {
+  service: ServiceIdentityView; busy: boolean; issuer: boolean; appIssuer?: boolean; timestamp: string; run: (operation: Operation) => Operation;
   onExchange: (exchange: Exchange) => void;
 }) {
   const [action, setAction] = useState('test')
-  const [pairingId, setPairingId] = useState('')
+  const [remoteRevoke, setRemoteRevoke] = useState<boolean>()
+  const [tradingStatus, setTradingStatus] = useState('')
+  const tradingLeaf = service.certificates.some(entry => entry.role === 'TRADING_APP_CLIENT' && entry.state === 'CURRENT')
+  const tradingToken = service.credentials.some(entry => entry.kind === 'APP_BEARER' && !entry.revokedAt)
+  const pairTrading = run(async data => {
+    const code = value(data, 'code')
+    const result = await api.changeService<{ state: string }>(service.id, 'trading-pair', {
+      revision: service.revision, password: password(data),
+      invitation: code ? { code, audience: value(data, 'audience'), pairingId: value(data, 'pairing'),
+        accountId: value(data, 'account'), scopes: data.getAll('tradingScopes').map(String) } : undefined,
+    })
+    setTradingStatus({
+      verified: 'Aktiviere die bestätigte Kopplung in TradingCockpit und prüfe danach die Harness-Verbindung.',
+      claimed: 'Vergleiche Zertifikat und Scopes in TradingCockpit und bestätige die Kopplung dort.',
+      'awaiting-approval': 'TradingCockpit hat den Austausch noch abgelehnt. Prüfe Freigabe und Ablauf der Einladung.',
+      'invitation-required': 'Gib eine gültige TradingCockpit-Einladung ein.',
+    }[result.state] ?? '')
+  })
+  const [designStatus, setDesignStatus] = useState<{ state: string; pairingId?: string; fingerprint?: string }>()
+  const [pairingStatus, setPairingStatus] = useState('')
+  const designRequested = service.credentials.some(entry => entry.kind === 'DESIGN_PAIRING' && !entry.revokedAt && (!entry.expiresAt || entry.expiresAt > timestamp))
+  const designPaired = service.certificates.some(entry => entry.role === 'DESIGN_APP_CLIENT' && ['CURRENT', 'STAGED'].includes(entry.state))
+  const pairDesign = run(async data => {
+    const audience = value(data, 'audience')
+    let status = await api.changeService<{ state: string; pairingId?: string; fingerprint?: string }>(service.id, 'design-pair', {
+      revision: service.revision, password: password(data),
+      invitation: audience ? { audience, verificationSubject: value(data, 'subject'),
+        projectIds: list(data, 'projects'), scopes: ['integration.capabilities', 'integration.connection.verify',
+          ...data.getAll('designScopes').map(String)] } : undefined,
+    })
+    if (status.state === 'prepared') status = await api.changeService(service.id, 'design-pair', {
+      revision: service.revision, password: password(data),
+    })
+    setDesignStatus(status)
+  })
+  const pairPrepared = service.credentials.some(entry => entry.kind === 'CP_PAIRING_PROOF' && !entry.revokedAt)
+  const pair = run(async data => {
+    const code = value(data, 'code')
+    const result = await api.changeService<{ state: string }>(service.id, 'pair', {
+      revision: service.revision, version: '1', password: password(data),
+      invitation: code ? { code, challenge: value(data, 'challenge'), audience: value(data, 'audience') } : undefined,
+    })
+    setPairingStatus({
+      claimed: 'Vergleiche den Fingerprint und bestätige die Kopplung in Carpenters.',
+      verified: 'Aktiviere die bestätigte Kopplung in Carpenters.',
+      paired: 'Carpenters hat die Kopplung aktiviert. Prüfe jetzt die Verbindung und gib den Dienst frei.',
+      'invitation-required': 'Gib Code, Challenge und Audience der Carpenters-Einladung ein.',
+    }[result.state] ?? '')
+  })
   const node = service.kind === 'NODE'
   const stale = node && service.observedAt && Date.parse(timestamp) - Date.parse(service.observedAt) > 150000
   return <details className="panel node-panel security-service">
@@ -159,6 +214,8 @@ function Service({ service, busy, issuer, timestamp, run, onExchange }: {
       <div><dt>Revision</dt><dd>{service.revision}</dd></div><div><dt>Bestätigte Revision</dt><dd>{service.testedRevision ?? '—'}</dd></div>
       <div><dt>Prüfung</dt><dd>{service.testStatus ? tests[service.testStatus] ?? service.testStatus : 'Ausstehend'}</dd></div>
       <div><dt>Letzte Prüfung</dt><dd>{stamp(service.testedAt)}</dd></div>
+      {remoteRevoke === false && <div><dt>Partnerwiderruf</dt><dd>In der Partneranwendung prüfen und bestätigen.</dd></div>}
+      {remoteRevoke === true && <div><dt>Partnerwiderruf</dt><dd>Bestätigt</dd></div>}
       {service.nodeId && <div><dt>Node-ID</dt><dd>{service.nodeId}</dd></div>}
       {node && <><div><dt>Letzter Heartbeat</dt><dd>{stamp(service.observedAt)}</dd></div>
         <div><dt>Identitätsgeneration</dt><dd>{service.epoch}</dd></div></>}
@@ -166,7 +223,7 @@ function Service({ service, busy, issuer, timestamp, run, onExchange }: {
     {service.inventory && <details>
       <summary>Gemeldete Hardware</summary>
       <p>{service.inventory.cpu} CPUs · {service.inventory.ramMiB} MiB RAM</p>
-      <ul className="security-list">{service.inventory.gpus.map(gpu => <li key={gpu.id}>{gpu.id} · {gpu.memoryMiB} MiB VRAM</li>)}</ul>
+      <ul className="security-list">{service.inventory.gpus.map(gpu => <li key={gpu.id}>{gpu.model ?? gpu.id} · {gpu.memoryMiB} MiB VRAM{gpu.availableMiB !== undefined && ` · ${gpu.availableMiB} MiB frei`}</li>)}</ul>
       <ul className="security-list">{service.inventory.providers.map(provider => <li key={provider.id}>
         {provider.id} · {provider.ready ? 'Bereit' : 'Nicht bereit'} · {provider.bridgePin ?? provider.version}</li>)}</ul>
       {Boolean(service.inventory.models?.length) && <details><summary>Gemeldete Modelle</summary>
@@ -195,34 +252,103 @@ function Service({ service, busy, issuer, timestamp, run, onExchange }: {
     {!node && service.kind !== 'APP_COMPUTE_CLIENT' && <Credentials key={service.id} service={service} busy={busy} timestamp={timestamp} run={run} />}
     {service.kind === 'APP_CP' && service.state === 'PENDING' && <details>
       <summary>Carpenters koppeln</summary>
-      <ConfirmForm busy={busy} button="Kopplung anfordern" onSubmit={run(data => {
-        const exchangeId = pairingId || crypto.randomUUID()
-        setPairingId(exchangeId)
-        return api.changeService(service.id, 'pair', {
-          revision: service.revision, version: 1, exchangeId, invitation: value(data, 'invite'),
-          code: value(data, 'code'), instance: value(data, 'instance'), audience: value(data, 'audience'),
-          scopes: list(data, 'scopes'), password: password(data),
-        })
-      })}>
+      <p>Harness-Instanz für die Carpenters-Einladung <code>{service.id}</code></p>
+      {pairingStatus && <p role="status">{pairingStatus}</p>}
+      <ConfirmForm busy={busy} button="Einladung einlösen" onSubmit={pair}>
         <div className="security-grid">
-          <label>Einladungs-ID<input name="invite" required /></label><label>Instanz-ID<input name="instance" required /></label>
-          <label>Audience<input name="audience" required /></label><label>Erlaubte Scopes<input name="scopes" required /></label>
-          <label>Einmalcode<input name="code" type="password" required minLength={43} maxLength={43} autoComplete="new-password" data-private /></label>
+          <label>Audience<input name="audience" required maxLength={250} /></label>
+          <label>Challenge<input name="challenge" required minLength={32} maxLength={32} /></label>
+          <label>Einmalcode<input name="code" type="password" required maxLength={150} autoComplete="new-password" data-private /></label>
         </div>
       </ConfirmForm>
+      {pairPrepared && <ConfirmForm busy={busy} button="Kopplung fortsetzen" onSubmit={pair} />}
+    </details>}
+    {service.kind === 'APP_DESIGN' && service.state === 'PENDING' && !designPaired && <details>
+      <summary>Design Suite koppeln</summary>
+      <p>Harness-Peer <code>{service.id}</code></p>
+      {designStatus?.pairingId && <p role="status">Kopplung <code>{designStatus.pairingId}</code> in der Design Suite prüfen und freigeben.</p>}
+      {designStatus?.fingerprint && <p className="security-fingerprint">{designStatus.fingerprint}</p>}
+      {designStatus?.state === 'paired' && <p role="status">Kopplung abgeschlossen. Prüfe jetzt die Verbindung und gib den Dienst frei.</p>}
+      {!designRequested && <ConfirmForm busy={busy} button="Kopplung anfordern" onSubmit={pairDesign}>
+        <div className="security-grid">
+          <label>Audience<input name="audience" required maxLength={160} /></label>
+          <label>Bestätigtes Subject für Verbindungstests<input name="subject" required maxLength={160} /></label>
+          <label>Freigegebene Projekt-IDs<input name="projects" required /></label>
+        </div>
+        <label className="checkbox-field"><input type="checkbox" name="designScopes" value="library.read.metadata" defaultChecked /> Bildmetadaten lesen</label>
+        <label className="checkbox-field"><input type="checkbox" name="designScopes" value="library.search" defaultChecked /> Bibliothek durchsuchen</label>
+        <label className="checkbox-field"><input type="checkbox" name="designScopes" value="tags.draft" /> Tag-Entwürfe anlegen</label>
+        <label className="checkbox-field"><input type="checkbox" name="designScopes" value="import.draft" /> Importentwürfe anlegen</label>
+      </ConfirmForm>}
+      {designRequested && <ConfirmForm busy={busy} button="Kopplung fortsetzen" onSubmit={pairDesign} />}
+    </details>}
+    {service.kind === 'APP_TRADING' && service.state === 'PENDING' && <details>
+      <summary>TradingCockpit koppeln</summary>
+      <p>Harness-Instanz <code>{service.id}</code></p>
+      {tradingStatus && <p role="status">{tradingStatus}</p>}
+      {!tradingToken && <ConfirmForm busy={busy} button="Einladung einlösen" onSubmit={pairTrading}>
+        <div className="security-grid">
+          <label>Audience<input name="audience" required /></label>
+          <label>Kopplungs-ID<input name="pairing" required /></label>
+          <label>Konto-ID<input name="account" required /></label>
+          <label>Einmalcode<input name="code" type="password" required minLength={43} maxLength={43} autoComplete="new-password" data-private /></label>
+        </div>
+        <label className="checkbox-field"><input type="checkbox" name="tradingScopes" value="watchlist.read" defaultChecked /> Watchlists lesen</label>
+        <label className="checkbox-field"><input type="checkbox" name="tradingScopes" value="market.reference.read" /> Instrumente und Referenzkurse lesen</label>
+        <label className="checkbox-field"><input type="checkbox" name="tradingScopes" value="portfolio.read" /> Depots lesen</label>
+        <label className="checkbox-field"><input type="checkbox" name="tradingScopes" value="research.read" /> Research und Strategien lesen</label>
+      </ConfirmForm>}
+      {tradingLeaf && <ConfirmForm busy={busy} button="Kopplung fortsetzen" onSubmit={pairTrading} />}
+    </details>}
+    {service.appComputePairing && <details>
+      <summary>Design-Compute-Freigabe</summary>
+      <dl className="fact-grid">
+        <div><dt>Suite</dt><dd>{service.appComputePairing.peer}</dd></div>
+        <div><dt>Mandant</dt><dd>{service.appComputePairing.tenant}</dd></div>
+        <div><dt>Projekt</dt><dd>{service.appComputePairing.project}</dd></div>
+        <div><dt>Actor</dt><dd>{service.appComputePairing.subject}</dd></div>
+        <div><dt>Scopes</dt><dd>{service.appComputePairing.scopes.join(', ')}</dd></div>
+      </dl>
+      {service.state === 'PENDING' && <ConfirmForm busy={busy} button="Compute freigeben" onSubmit={run(data =>
+        api.changeService(service.id, 'approve-app-compute', {
+          revision: service.revision, confirm: data.has('confirm'), password: password(data),
+          fingerprint: value(data, 'bootstrap'), ownerId: value(data, 'owner'),
+          model: value(data, 'node') ? { nodeId: value(data, 'node'), name: value(data, 'model'), digest: value(data, 'digest') } : undefined,
+          embedding: value(data, 'embedding') ? { modelDigest: value(data, 'embedding'), space: value(data, 'space'),
+            preprocessing: value(data, 'preprocessing') } : undefined,
+        }))}>
+        <p>Bootstrap-Fingerprint der Suite prüfen und bestätigen.</p>
+        <div className="security-fingerprint">{service.appComputePairing.bootstrap}</div>
+        <label>Bestätigter Fingerprint<input name="bootstrap" required minLength={64} maxLength={64} /></label>
+        <label>Harness-Benutzer-ID für M2-Aufträge<input name="owner" required /></label>
+        {service.appComputePairing.scopes.includes('design-library-tagging') && <div className="security-grid">
+          <label>Compute-Node-ID<input name="node" required /></label>
+          <label>Vision-Modellname<input name="model" required /></label>
+          <label>Vision-Modell-Digest<input name="digest" required /></label>
+        </div>}
+        {service.appComputePairing.scopes.includes('design-library-embedding') && <div className="security-grid">
+          <label>Embedding-Modell-Digest<input name="embedding" required /></label>
+          <label>Embedding-Raum<input name="space" required /></label>
+          <label>Vorverarbeitung<input name="preprocessing" required /></label>
+        </div>}
+        <label className="checkbox-field"><input name="confirm" type="checkbox" required /> Mandant, Projekt und Actor bestätigen</label>
+      </ConfirmForm>}
     </details>}
     {service.state !== 'REVOKED' && <ConfirmForm busy={busy} button="Aktion bestätigen" onSubmit={run(async data => {
       const input = { revision: service.revision, confirm: data.has('confirm'), password: password(data) }
       if (['ACTIVE', 'DRAINING', 'DISABLED', 'REVOKED'].includes(action)) {
-        await api.changeService(service.id, 'state', { ...input, state: action })
+        const updated = await api.changeService<{ providerRevoked?: boolean }>(service.id, 'state', { ...input, state: action })
+        setRemoteRevoke(updated.providerRevoked)
       } else if (action === 'enroll' || action === 'replace') {
         onExchange(await api.changeService<Exchange>(service.id, 'enroll', { ...input, replace: action === 'replace' }))
       } else await api.changeService(service.id, action, input)
     })}>
       <label>Aktion<select value={action} onChange={event => setAction(event.currentTarget.value)}>
         <option value="test">Verbindung prüfen</option>
-        {issuer && (service.kind === 'APP_CP' || service.kind === 'APP_HOME') &&
-          <option value="app-certificate">Client-Zertifikat ausstellen</option>}
+        {appIssuer && (service.kind === 'APP_CP' || service.kind === 'APP_HOME' || designPaired || tradingLeaf && tradingToken) &&
+          <option value="app-certificate">{pairPrepared || designPaired || tradingLeaf ? 'Zertifikat und Token erneuern' : 'Client-Zertifikat ausstellen'}</option>}
+        {['PENDING', 'DISABLED'].includes(service.state) && (pairPrepared || tradingLeaf || designRequested || designPaired) &&
+          <option value="reset-pairing">Kopplung nach Widerruf in der Partneranwendung zurücksetzen</option>}
         <option value="ACTIVE">Dienst freigeben</option><option value="DRAINING">In Wartung nehmen</option>
         <option value="DISABLED">Deaktivieren</option><option value="REVOKED">Dienst endgültig widerrufen</option>
         {issuer && node && service.state === 'PENDING' && <option value="enroll">Einmalcode erzeugen</option>}
@@ -330,7 +456,7 @@ export function Security() {
         <h2>Dienstidentitäten</h2>
         {!data.services.length && <EmptyState title="Keine Dienstidentitäten registriert">Registrierte Dienste erscheinen hier.</EmptyState>}
         {data.services.map(service => <Service key={service.id} service={service} busy={busy || !data.available}
-          issuer={data.issuer} timestamp={data.timestamp} run={run} onExchange={setExchange} />)}
+          issuer={data.issuer} appIssuer={data.appIssuer} timestamp={data.timestamp} run={run} onExchange={setExchange} />)}
       </section>
       <Grants snapshot={data} busy={busy || !data.available} run={run} />
       {data.source === 'LEGACY' && data.available && <details className="panel node-panel">

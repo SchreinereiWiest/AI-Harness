@@ -11,6 +11,8 @@ const runtimeSchema = z.strictObject({
   runtimeModel: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).default('hermes-agent'),
   alias: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/),
   model: z.strictObject({ nodeId: z.uuid(), name: z.string().min(1).max(256), digest: z.string().min(1).max(256) }),
+  modelRouting: z.enum(['MANUAL', 'AUTO']).optional(),
+  modelZones: z.array(z.string().regex(/^[a-z][a-z0-9-]{0,47}$/)).min(1).max(16).optional(),
   context: z.number().int().min(1024).max(65536),
   output: z.number().int().min(64).max(8192),
   profilePrompts: z.boolean().optional(),
@@ -42,7 +44,7 @@ export function readAgentsConfig(policy: TargetPolicy, env: NodeJS.ProcessEnv = 
     const manifest = pool || manifestKey || profile.tools.some(isAppOperation)
       ? createHash('sha256').update(JSON.stringify(profile.tools.map(toolSchema))).digest('hex') : undefined
     const signature = createHash('sha256').update(JSON.stringify({ ...profile, ...(manifest ? { manifest } : {}), ...(pool ? { pool } : {}), ...(manifestKey ? { manifestVersion: 2 } : {}) })).digest('hex')
-    return { ...profile, totalOutput: profile.totalOutput ?? profile.output * profile.modelCalls, callbackMs: profile.callbackMs ?? Math.min(150000, profile.timeoutMs - 5000),
+    return { ...profile, modelRouting: profile.modelRouting ?? (pool ? 'AUTO' as const : 'MANUAL' as const), totalOutput: profile.totalOutput ?? profile.output * profile.modelCalls, callbackMs: profile.callbackMs ?? Math.min(150000, profile.timeoutMs - 5000),
       gatewayToken, signingKey, signature, manifest, manifestKey, pool }
   } catch {
     // Private URLs und Zugangsdaten bleiben im Prozess.

@@ -7,11 +7,15 @@ import { promisify } from 'node:util'
 import type { Database } from '../../db/client.js'
 import { log } from '../../logging.js'
 import { createConnectors } from '../integrations/connectors.js'
+import { storedAppConfig } from '../integrations/deployment.js'
+import { rotateTrading } from './pairing/trading.js'
+import { pairDesign } from './pairing/design.js'
 import { appKinds, managedAppSecrets, managedAppTarget } from '../integrations/registry.js'
 import { createAppTransport } from '../integrations/transport.js'
 import { audit, conflict, securityBootstrap, unavailable } from './bootstrap.js'
 import { vault } from './credentials.js'
 import { certificateAuthority } from './pki.js'
+import { isCarpentersPaired, rotateCarpenters } from './pairing/carpenters.js'
 
 const run = promisify(execFile)
 
@@ -22,8 +26,12 @@ export async function appClientCertificate(db: Database, id: string, version: nu
   include: { credentials: { select: { kind: true, revision: true, revokedAt: true } } } })
   if (!identity) throw conflict()
   if (!env.SECURITY_ISSUER_FILE || env.SECURITY_APP_CERTIFICATES_ENABLED !== '1') throw unavailable()
+  if (isCarpentersPaired(identity.config)) return rotateCarpenters(db, id, version, env, actor)
+  const app = storedAppConfig.safeParse(identity.config).data
+  if (app?.trading) return rotateTrading(db, id, version, env, actor)
+  if (app?.design) return pairDesign(db, id, { revision: version }, env, actor, true)
   const target = managedAppTarget(identity, env)
-  if (!target.managed?.clientTls || target.type === 'DESIGN') throw conflict()
+  if (!target.managed?.clientTls || ['DESIGN', 'TRADING'].includes(target.type)) throw conflict()
   const latest = await db.serviceCertificate.findFirst({ where: { serviceId: id, role: 'APP_CLIENT', state: 'CURRENT' } })
   if (latest && latest.expiresAt.getTime() - Date.now() >
     Math.min(8 * 3600000, (latest.expiresAt.getTime() - latest.validFrom.getTime()) / 3)) throw conflict()
@@ -74,7 +82,7 @@ export function startCertificateLifecycle(db: Database, env = process.env) {
   const retry = new Map<string, number>()
   if (env.SECURITY_APP_CERTIFICATES_ENABLED === '1') timer = setInterval(() => {
     pulse ??= (async () => {
-      const due = await db.serviceCertificate.findMany({ where: { role: 'APP_CLIENT', state: 'CURRENT',
+      const due = await db.serviceCertificate.findMany({ where: { role: { in: ['APP_CLIENT', 'CP_APP_CLIENT', 'DESIGN_APP_CLIENT', 'TRADING_APP_CLIENT'] }, state: 'CURRENT',
         service: { kind: { in: [...appKinds] }, state: 'ACTIVE' }, expiresAt: { lte: new Date(Date.now() + 8 * 3600000) } },
       select: { serviceId: true, validFrom: true, expiresAt: true, service: { select: { revision: true } } },
       orderBy: { expiresAt: 'asc' }, take: 16 })

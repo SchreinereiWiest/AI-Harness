@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { isIP } from 'node:net'
 import { z } from 'zod'
+import { tradingAccount, tradingChallenge, tradingScopes } from '../security/pairing/trading-protocol.js'
+import { designAccount } from '../security/pairing/design-protocol.js'
 import { appType, entityId } from './catalog.js'
 
 export const reference = z.string().regex(/^[a-z][a-z0-9-]{0,47}$/)
@@ -16,6 +18,7 @@ const target = z.strictObject({
   network: z.enum(['SERVICE_DNS', 'FIXED_ADDRESS']),
   addresses: z.array(z.string().refine(value => isIP(value) === 4)).max(4).optional(),
   allowLive: z.boolean().default(false), allowDeviceActions: z.boolean().optional(), allowForecast: z.boolean().optional(), timeoutMs: z.number().int().min(250).max(8000).default(4000),
+  healthPath: z.string().regex(/^\/(?:[A-Za-z0-9_-]+\/){0,4}[A-Za-z0-9_-]+$/).max(160).optional(),
   requestsPerMinute: z.number().int().min(1).max(120).default(30),
   cp: account.optional(),
 })
@@ -29,8 +32,17 @@ export const grantSchema = z.strictObject({
 const config = z.strictObject({ targets: z.array(target).max(32), grants: z.array(grantSchema).max(512) })
 export const managedAppConfig = target.omit({ id: true, url: true, network: true, addresses: true, tokenEnv: true, caEnv: true, cp: true })
   .extend({ cp: account.omit({ keyEnv: true }).optional(), pinnedAddresses: target.shape.addresses, clientTls: z.boolean().default(false) })
+export const cpPairingConfig = z.strictObject({
+  id: z.uuid(), audience: account.shape.audience,
+})
+export const storedAppConfig = managedAppConfig.extend({
+  cpPairing: cpPairingConfig.optional(), design: designAccount.optional(), trading: tradingAccount.optional(),
+  tradingPairing: tradingChallenge.extend({ scopes: z.array(tradingScopes).min(1).max(4) }).optional(),
+})
 export type AppTarget = Omit<z.infer<typeof target>, 'tokenEnv' | 'cp'> & {
   tokenEnv?: string
+  trading?: z.infer<typeof tradingAccount>
+  design?: z.infer<typeof designAccount>
   cp?: z.infer<typeof managedAppConfig>['cp'] & { keyEnv?: string }
   managed?: { id: string; revision: number; zone: string; trust: boolean; clientTls?: boolean }
 }
@@ -57,7 +69,8 @@ export function endpoint(target: AppTarget) {
     if (!web || web.port === '0' || web.origin !== target.webOrigin || web.origin === url.origin ||
         isIP(web.hostname) || /(^|\.)localhost$/.test(web.hostname)) throw new Error('Invalid application web origin')
   }
-  if (Boolean(target.cp) !== (target.type === 'CP') || (target.allowDeviceActions || target.allowForecast) && target.type !== 'HOME') throw new Error('Invalid application identity')
+  if (Boolean(target.cp) !== (target.type === 'CP') || (target.allowDeviceActions || target.allowForecast) && target.type !== 'HOME' ||
+      target.healthPath !== undefined && target.type !== 'GENERIC') throw new Error('Invalid application identity')
   return url
 }
 

@@ -67,7 +67,7 @@ export function createAgentStore(db: Database, config: AgentConfig | null, reten
     payload: null, worker: null, leaseUntil: null,
   })
   async function enqueue(tx: Tx, ownerId: string, key: string, input: {
-    sessionId?: string; text?: string; retryOfId?: string; exactContext?: boolean; bindings?: AppBindings; context?: { user: string | null; assistant: string | null }[];
+    sessionId?: string; text?: string; retryOfId?: string; exactContext?: boolean; bindings?: AppBindings; runtimeMs?: number; context?: { user: string | null; assistant: string | null }[];
   }) {
     const hash = fingerprint(input)
     const replay = await tx.agentRequestKey.findUnique({ where: { ownerId_key: { ownerId, key } } })
@@ -116,7 +116,7 @@ export function createAgentStore(db: Database, config: AgentConfig | null, reten
     const id = randomUUID()
     const row = await tx.agentRun.create({ data: {
       id, sessionId: session.id, input: text, payload, idempotencyKey: id, fingerprint: hash, profile: config.signature,
-      agentVersion: definition.version, appBindings: input.bindings ? json(input.bindings) : undefined, deadline: new Date(Date.now() + config.timeoutMs), retryOfId: input.retryOfId,
+      agentVersion: definition.version, appBindings: input.bindings ? json(input.bindings) : undefined, deadline: new Date(Date.now() + Math.min(config.timeoutMs, input.runtimeMs ?? Infinity)), retryOfId: input.retryOfId,
       events: json([{ at: new Date().toISOString(), type: 'QUEUED' }]),
     }, include: runDetails })
     await tx.agentRequestKey.create({ data: { ownerId, key, runId: row.id } })

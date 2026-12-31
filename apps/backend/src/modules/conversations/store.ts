@@ -171,7 +171,7 @@ export function conversations(db: Database, compute: ComputeModule, config: Agen
         if (!selected.direct) {
           if (continuing || reference) throw conflict('CHAT_ACTION_UNAVAILABLE')
           if (text.length > 2048 || Buffer.byteLength(text) > 4096) throw new ApiError(400, 'CHAT_MESSAGE_TOO_LONG', 'Agent message is too long.')
-          const row = await agents.enqueueIn(tx, owner, executionKey, { text, sessionId: selected.bindings ? undefined : chat.agentSessionId ?? undefined, bindings: selected.bindings,
+          const row = await agents.enqueueIn(tx, owner, executionKey, { text, sessionId: selected.bindings ? undefined : chat.agentSessionId ?? undefined, bindings: selected.bindings, runtimeMs: selected.runtimeMs,
             context: useHistory ? context.slice(0, 2).reverse().map(({ prompt, answer }) => ({ user: prompt, assistant: answer })) : [],
             exactContext: input.mode !== undefined })
           link = { runId: row.id }

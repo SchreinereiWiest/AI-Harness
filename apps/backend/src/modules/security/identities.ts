@@ -13,6 +13,8 @@ export const computeService = (kind: string) => kind.slice('COMPUTE_'.length).to
 export const identitySelect = {
   id: true, ref: true, kind: true, name: true, tenant: true, zone: true, endpoint: true, nodeId: true, state: true,
   revision: true, epoch: true, testedRevision: true, testStatus: true, testedAt: true, observedAt: true, inventory: true,
+  appComputePairing: { select: { tenant: true, subject: true, project: true, peer: true, audience: true,
+    bootstrap: true, scopes: true, approvedAt: true } },
   credentials: { select: credentialMetadata, orderBy: { kind: 'asc' } as const },
   certificates: { select: { fingerprint: true, name: true, role: true, serial: true, issuer: true, state: true,
     validFrom: true, expiresAt: true, retireAt: true }, orderBy: { createdAt: 'desc' } as const, take: 16 },

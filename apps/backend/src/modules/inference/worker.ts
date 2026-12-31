@@ -70,7 +70,7 @@ export function createWorker(store: JobStore, compute: ComputeModule, provider: 
           }
           signal.throwIfAborted()
         },
-      }, { keepAliveSeconds, timeoutMs, ownerId: job.ownerId })
+      }, { keepAliveSeconds, timeoutMs, ownerId: job.ownerId, jobId: job.id })
       if (input.kind === 'VISION' && serviceLease) {
         try {
           await serviceLease(job.id)

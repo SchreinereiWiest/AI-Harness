@@ -120,7 +120,8 @@ const serviceTool = z.enum(toolNames)
 const callId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
 const text = z.string().max(49152)
 const agentCall = z.strictObject({
-  id: callId, name: serviceTool, arguments: z.record(z.string().max(64), z.union([z.string().max(512), z.number().safe(), z.boolean(), z.array(z.string().max(200)).max(12)])),
+  id: callId, name: serviceTool, arguments: z.record(z.string().max(64), z.union([z.string().max(512), z.number().safe(), z.boolean(), z.array(z.string().max(200)).max(15),
+    z.array(z.record(z.string().max(32), z.union([z.string().max(200), z.number().safe()]))).max(12)])),
 })
 const agentMessage = z.union([
   z.strictObject({ role: z.enum(['system', 'user', 'assistant']), content: text }),
@@ -128,7 +129,8 @@ const agentMessage = z.union([
   z.strictObject({ role: z.literal('tool'), content: text, callId, name: serviceTool }),
 ])
 const agentChat = z.strictObject({
-  ...selection, routing: z.literal('MANUAL'), kind: z.literal('CHAT'), agent: z.literal(true),
+  ...selection, kind: z.literal('CHAT'), agent: z.literal(true),
+  allowedNodes: z.array(z.uuid()).min(1).max(256).optional(),
   contextTokens: z.number().int().min(512).max(65536),
   messages: z.array(agentMessage).min(1).max(48),
   outputTokens: z.number().int().min(1).max(8192), thinking: z.boolean(), localOnly: z.literal(true).optional(), tools: z.array(serviceTool).max(8),

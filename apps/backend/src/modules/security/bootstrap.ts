@@ -60,6 +60,8 @@ export async function reconcileRestoredInstallation(db: Database, env = process.
     await tx.serviceCredential.updateMany({ where: { revokedAt: null }, data: { revokedAt: now, revision: { increment: 1 } } })
     await tx.serviceCertificate.updateMany({ where: { state: { not: 'REVOKED' } }, data: { state: 'REVOKED' } })
     await tx.serviceExchange.updateMany({ where: { expiresAt: { gt: now } }, data: { expiresAt: now } })
+    await tx.appComputeGeneration.updateMany({ where: { state: { not: 'REVOKED' } }, data: { state: 'REVOKED' } })
+    await tx.appComputeArtifactGrant.updateMany({ where: { closedAt: null }, data: { closedAt: now, payload: null } })
     await tx.serviceGrant.updateMany({ where: { revokedAt: null }, data: { revokedAt: now, revision: { increment: 1 } } })
     await tx.appIntegration.updateMany({ data: { enabled: false, status: 'DISABLED', drain: true, version: { increment: 1 } } })
     await tx.computeNode.updateMany({ data: { enabled: false, inferenceDrain: true } })

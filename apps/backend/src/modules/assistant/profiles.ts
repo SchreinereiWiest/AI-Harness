@@ -1,3 +1,4 @@
+import { isTool } from '../agents/tool-catalog.js'
 import { isAppOperation, profileFor } from '../integrations/catalog.js'
 import { effectiveBindings, type AppBindings } from '../integrations/policy.js'
 import { Router, json as body } from 'express'
@@ -19,6 +20,17 @@ const directMode = z.enum(['DIRECT', 'AGENT', 'ANALYSIS', 'CREATIVE'])
 export const modelReference = z.strictObject({
   nodeId: z.uuid(), name: z.string().min(1).max(256), digest: z.string().min(1).max(256).nullable(),
 })
+const unique = (values: string[]) => new Set(values).size === values.length
+const profilePolicy = z.strictObject({
+  integrationIds: z.array(z.uuid()).max(24).refine(unique).optional(),
+  tools: z.array(z.string().refine(isTool)).max(32).refine(unique).optional(),
+  dataClasses: z.array(z.enum(['PUBLIC', 'INTERNAL', 'PERSONAL', 'CONFIDENTIAL', 'RESTRICTED'])).max(5).refine(unique).optional(),
+  allowDrafts: z.boolean().optional(), allowWrites: z.boolean().optional(),
+  contextTokens: z.number().int().min(1024).max(65536).optional(),
+  runtimeMs: z.number().int().min(30000).max(900000).optional(),
+  modelCalls: z.number().int().min(1).max(12).optional(),
+  toolCalls: z.number().int().min(0).max(8).optional(),
+})
 const settings = z.strictObject({
   name: z.string().trim().min(1).max(100),
   description: z.string().trim().max(512),
@@ -27,6 +39,7 @@ const settings = z.strictObject({
   defaultOutput: outputLimit.optional(),
   maxOutput: outputLimit.optional(),
   systemPrompt: z.string().trim().max(4096).refine((value) => Buffer.byteLength(value) <= 8192),
+  policy: profilePolicy.optional(),
 }).refine((entry) => (!entry.defaultOutput || !entry.maxOutput || entry.defaultOutput <= entry.maxOutput))
 export const selectionFields = {
   mode: z.enum(['AUTO', 'DIRECT', 'AGENT', 'ANALYSIS', 'CREATIVE']).optional(),
@@ -72,16 +85,20 @@ async function choices(db: Database | Tx, compute: ComputeModule, config: AgentC
   const [available, models, definition] = await Promise.all([
     profiles(db), directChoices(compute), config ? db.agentDefinition.findUnique({ where: { id: agentId } }) : null,
   ])
-  const deployment = config && models.find((entry) => sameModel(entry.model, config.model))
+  const agentDeployments = config ? models.filter(entry =>
+    (config.modelRouting === 'AUTO' || entry.model.nodeId === config.model.nodeId) &&
+    entry.model.name === config.model.name && entry.model.digest === config.model.digest &&
+    entry.policy.agent && entry.policy.digest === config.model.digest && entry.policy.maxContext >= config.context &&
+    entry.maxOutput >= config.output && (!config.tools.length || entry.policy.agentTools) &&
+    (!config.thinking || entry.policy.thinking)) : []
   const agent = config && definition?.enabled && definition.state === 'reachable' && definition.healthSignature === config.signature &&
-    deployment?.policy.agent && deployment.policy.maxContext >= config.context && deployment.maxOutput >= config.output &&
-    (!config.tools.length || deployment.policy.agentTools) && (!config.thinking || deployment.policy.thinking) ? config : null
-  return { available, models, agent }
+    agentDeployments.length ? config : null
+  return { available, models, agent, agentDeployments }
 }
 
-const domainProfiles = new Set<string>([...Object.values(profileFor), 'trading'])
+const domainProfiles = new Set<string>(Object.values(profileFor))
 const domainIntents = {
-  firma: /\b(geschäft|firma|firmenaufgaben|carpenters|aufmaß|kundenprojekt)\b/i,
+  firma: /\b(geschäft|firma|betrieb|firmenaufgaben|carpenters|aufmaß|kundenprojekt)\b/i,
   design: /\b(designreferenzen?|moodboards?|design[ -]suite|möbelstil|bildbibliothek)\b/i,
   home: /\b(pv(?:[- ]ertrag)?|solarleistung|wetter|home[ -]assistant|wohnzimmerlicht|energieertrag)\b/i,
   trading: /\b(depot|watchlist|börse|aktienkurs|trading[ -]?cockpit|portfolioübersicht)\b/i,
@@ -96,18 +113,19 @@ export function domainIntent(text: string) {
 const names = { AUTO: 'Automatisch', DIRECT: 'Schnell', AGENT: 'Agent', ANALYSIS: 'Analyse', CREATIVE: 'Kreativ' } as const
 
 export async function assistantOptions(db: Database, compute: ComputeModule, config: AgentConfig | null, ownerId?: string): Promise<AssistantOptions> {
-  const { available, models, agent } = await choices(db, compute, config)
+  const { available, models, agent, agentDeployments } = await choices(db, compute, config)
   const offered = (await Promise.all(available.map(async profile => {
-    if (domainProfiles.has(profile.id)) {
-      if (!agent?.manifest || !ownerId || profile.id === 'trading') return []
-      const bindings = await effectiveBindings(db, ownerId, profile.id)
+    const domain = domainProfiles.has(profile.id) || Boolean(profile.policy?.integrationIds?.length)
+    if (domain) {
+      if (!agent?.manifest || !ownerId) return []
+      const bindings = await effectiveBindings(db, ownerId, profile.id, undefined, profile.policy)
       if (!agent.tools.some(name => Object.hasOwn(bindings, name))) return []
     }
     const approved = models.filter(({ model }) => allows(profile, model))
-    const modes = profile.modes.filter((mode) => (!domainProfiles.has(profile.id) || mode === 'AGENT') && (mode === 'AGENT' ? agent && allows(profile, agent.model) && (!profile.systemPrompt || agent.profilePrompts) :
+    const modes = profile.modes.filter((mode) => (!domain || mode === 'AGENT') && (mode === 'AGENT' ? agent && agentDeployments.some(({ model }) => allows(profile, model)) && (!profile.systemPrompt || agent.profilePrompts) :
       approved.some((model) => mode !== 'ANALYSIS' || model.context >= 8192 && model.maxOutput > 2048)))
     if (!modes.length) return []
-    const { systemPrompt: _systemPrompt, ...safe } = profile
+    const { systemPrompt: _systemPrompt, policy: _policy, ...safe } = profile
     return [{ ...safe, modes, models: safe.models.map((model) => ({ ...model, digest: null })) }]
   }))).flat()
   const modes: ChatCapability[] = Object.entries(names).map(([key, label]) => {
@@ -129,27 +147,27 @@ export function classify(text: string) {
 
 export async function resolveAssistant(db: Database | Tx, compute: ComputeModule, config: AgentConfig | null,
   selection: AssistantSelection, chatMode: ChatMode, text: string, ownerId?: string) {
-  const { available, models, agent } = await choices(db, compute, config)
+  const { available, models, agent, agentDeployments } = await choices(db, compute, config)
   const requested = selection.mode ?? chatMode
   const intent = requested === 'AUTO' && !selection.profileId ? domainIntent(text) : undefined
   const profileId = selection.profileId ?? intent ?? 'allgemein'
-  const domain = domainProfiles.has(profileId)
-  if (domain && profileId === 'trading') throw new ApiError(422, 'ASSISTANT_APP_UNAVAILABLE', 'Application capabilities are unavailable.')
   const profile = available.find(item => item.id === profileId)
   if (!profile) throw unavailable()
+  const domain = domainProfiles.has(profileId) || Boolean(profile.policy?.integrationIds?.length)
   const reason = classify(text)
   let bindings: AppBindings | undefined
   if (domain) {
     if (!ownerId || !agent?.manifest || !['AUTO', 'AGENT'].includes(requested)) throw new ApiError(422, 'ASSISTANT_APP_UNAVAILABLE', 'Application capabilities are unavailable.')
-    const allowed = await effectiveBindings(db, ownerId, profileId)
+    const allowed = await effectiveBindings(db, ownerId, profileId, undefined, profile.policy)
     bindings = Object.fromEntries(agent.tools.flatMap(name => allowed[name] ? [[name, allowed[name]]] : []))
     if (!Object.keys(bindings).length) throw new ApiError(422, 'ASSISTANT_APP_UNAVAILABLE', 'Application capabilities are unavailable.')
   }
-  const demo = agent?.tools.filter(name => !isAppOperation(name)) ?? []
+  const demo = agent?.tools.filter(name => !isAppOperation(name) && profile.policy?.toolCalls !== 0 &&
+    (!profile.policy?.tools || profile.policy.tools.includes(name))) ?? []
   const eligible = models.filter(({ model }) => allows(profile, model) && (!selection.model || (selection.model.nodeId === model.nodeId && selection.model.name === model.name &&
     (!selection.model.digest || selection.model.digest === model.digest))))
   const analysis = eligible.filter((item) => item.context >= 8192 && item.maxOutput > 2048)
-  const agentAllowed = agent && profile.modes.includes('AGENT') && allows(profile, agent.model) && !selection.model && (!profile.systemPrompt || agent.profilePrompts)
+  const agentAllowed = agent && profile.modes.includes('AGENT') && agentDeployments.some(({ model }) => allows(profile, model)) && !selection.model && (!profile.systemPrompt || agent.profilePrompts)
   const mode = requested === 'AUTO'
     ? domain ? 'AGENT' : reason === 'MULTI_STEP' && agentAllowed && !demo.length && !selection.outputTokens ? 'AGENT'
       : reason === 'COMPLEX_ANALYSIS' && profile.modes.includes('ANALYSIS') && analysis.length ? 'ANALYSIS'
@@ -165,24 +183,25 @@ export async function resolveAssistant(db: Database | Tx, compute: ComputeModule
     requested, mode, reason: requested === 'AUTO' ? intent ? 'APPLICATION_INTENT' : reason : 'SELECTED', classification: 'LOCAL',
   } as const
   if (mode === 'AGENT') {
-    if (!agentAllowed || selection.outputTokens !== undefined || profile.maxOutput && agent.output > profile.maxOutput) throw unavailable()
-    const resolution: TurnResolution = { ...base, model: agent.model.name, context: agent.context, output: agent.output, tools: bindings ? Object.keys(bindings) : demo }
-    return { resolution, direct: null, prompt: '', bindings }
+    if (!agentAllowed || selection.outputTokens !== undefined) throw unavailable()
+    const resolution: TurnResolution = { ...base, model: agent.model.name,
+      context: Math.min(agent.context, profile.policy?.contextTokens ?? Infinity), output: Math.min(agent.output, profile.maxOutput ?? Infinity), tools: bindings ? Object.keys(bindings) : demo }
+    return { resolution, direct: null, prompt: '', bindings, runtimeMs: profile.policy?.runtimeMs }
   }
 
   const model = (mode === 'ANALYSIS' ? analysis : eligible)
     .find((item) => !selection.outputTokens || selection.outputTokens <= Math.min(item.maxOutput, profile.maxOutput ?? Infinity))
   if (!model) throw unavailable()
-  const context = Math.min(model.context, mode === 'DIRECT' && !selection.outputTokens ? 4096 : 32768)
+  const context = Math.min(model.context, profile.policy?.contextTokens ?? Infinity, mode === 'DIRECT' && !selection.outputTokens ? 4096 : 32768)
   const output = selection.outputTokens ?? Math.min(profile.defaultOutput ?? model.policy.defaultOutput ??
     (mode === 'ANALYSIS' ? 8192 : mode === 'CREATIVE' ? 4096 : 2048),
   model.maxOutput, profile.maxOutput ?? Infinity, selection.mode ? Math.floor(context / 2) : Math.floor(context / 4))
   const resolution: TurnResolution = { ...base, model: model.model.name, context, output, tools: [] }
   return { resolution, direct: { model: model.model, routing: selection.model || profile.models.length ? 'MANUAL' as const : 'AUTO' as const },
-    prompt: profile.systemPrompt ?? '', bindings: undefined }
+    prompt: profile.systemPrompt ?? '', bindings: undefined, runtimeMs: undefined }
 }
 
-export async function instructionsForRun(db: Database, runId: string) {
+export async function runProfile(db: Pick<Database, 'conversationTurn' | 'assistantProfileRevision'>, runId: string) {
   const turn = await db.conversationTurn.findUnique({ where: { runId }, select: { resolution: true } })
   if (!turn?.resolution) return undefined
   const binding = z.object({ profileId: id, profileVersion: z.number().int().positive() }).safeParse(turn.resolution)
@@ -192,7 +211,7 @@ export async function instructionsForRun(db: Database, runId: string) {
   })
   const value = settings.safeParse(profile?.settings)
   if (!value.success) throw badProfile()
-  return value.data.systemPrompt || undefined
+  return value.data
 }
 
 export function createProfilesRouter(db: Database, auth: ReturnType<typeof createAuth>, compute: ComputeModule) {

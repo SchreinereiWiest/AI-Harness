@@ -55,7 +55,7 @@ export type {
 } from './speech.js'
 
 export type {
-  AssistantMode, AssistantOptions, AssistantProfile, AssistantSelection, ChatCapability, ChatMode, ChatSubmission,
+  AssistantMode, AssistantOptions, AssistantProfile, AssistantProfilePolicy, AssistantSelection, ChatCapability, ChatMode, ChatSubmission,
   ChatTurn, ConversationSnapshot, ConversationSummary, Page, TurnResolution,
   TaskCounts, TaskDetail, TaskScope, TaskStage, TaskStatus, TaskSummary, TaskType,
 } from './workspace.js'

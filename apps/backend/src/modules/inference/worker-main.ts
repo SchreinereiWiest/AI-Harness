@@ -1,5 +1,5 @@
 import { createMultimodalExecutor } from './multimodal.js'
-import { assertAppComputeLease } from '../integrations/compute-service.js'
+import { assertAppComputeLease, cleanupComputeArtifacts, computeArtifactReader } from '../integrations/compute-service.js'
 import { createRenderExecutor } from './render.js'
 import { createFileStore } from '../assistant/files.js'
 import express from 'express'
@@ -25,12 +25,15 @@ function start() {
   const db = createDatabase(databaseUrl)
   const monitoring = readComputeConfig(process.env, db)
   const files = createFileStore(db)
-  const cleanup = setInterval(() => { void files.expire().catch(() => log('error', 'artifact_cleanup_failed')) }, 60000).unref()
+  const image = computeArtifactReader(db, files)
+  const cleanup = setInterval(() => {
+    void Promise.all([files.expire(), cleanupComputeArtifacts(db)]).catch(() => log('error', 'artifact_cleanup_failed'))
+  }, 60000).unref()
   const compute = createCompute(db, monitoring)
   const client = createTargetClient(monitoring.policy, monitoring.COMPUTE_TIMEOUT_MS)
   const jobs = createJobStore(db, config)
   const worker = createWorker(jobs, compute, createOllamaInference(client, config,
-    (ref, owner) => files.read(ref.id, owner, ref.revision, ref.sha256)), config, createRenderExecutor(compute, db, client), createMultimodalExecutor(compute, db, client), id => assertAppComputeLease(db, id))
+    image), config, createRenderExecutor(compute, db, client), createMultimodalExecutor(compute, db, client, image), id => assertAppComputeLease(db, id))
   const agents = readAgentsConfig(monitoring.policy)
   const orchestration = createAgentWorker(db, agents, agents && !agents.pool ? createHermes(client, agents.url) : null,
     jobs, config.INFERENCE_RETENTION_HOURS, agents?.pool ? agentPool(db, client, agents) : undefined)

@@ -20,9 +20,12 @@ DEMO_TOOLS = frozenset({"demo_status", "demo_draft"})
 APP_TOOLS = frozenset({"cp_daily_briefing", "cp_project_status", "cp_customer_search", "cp_own_tasks", "cp_team_tasks",
                        "cp_own_calendar", "cp_company_calendar", "cp_projects", "cp_customer_draft", "cp_project_draft", "cp_task_draft", "cp_measurement_draft", "cp_project_commit",
                        "design_search", "design_tags", "design_image", "design_similar", "design_briefing",
-                       "design_import_prepare", "design_import_review", "home_state", "home_forecast", "home_light_draft", "home_light_set"})
+                       "design_import_prepare", "design_import_review", "home_state", "home_forecast", "home_light_draft", "home_light_set",
+                       "design_library_metadata", "design_library_search", "design_tag_draft", "design_import_manifest",
+                       "trading_watchlists", "trading_watchlist_entries", "trading_instruments", "trading_reference_quote",
+                       "trading_portfolios", "trading_portfolio_positions", "trading_analysis", "trading_strategies", "trading_notes"})
 TOOLS = DEMO_TOOLS | APP_TOOLS
-APP_APPROVALS = frozenset({"cp_customer_draft", "cp_project_draft", "cp_task_draft", "cp_measurement_draft", "cp_project_commit", "design_import_review", "home_light_draft", "home_light_set"})
+APP_APPROVALS = frozenset({"cp_customer_draft", "cp_project_draft", "cp_task_draft", "cp_measurement_draft", "cp_project_commit", "design_tag_draft", "design_import_manifest", "design_import_review", "home_light_draft", "home_light_set"})
 TERMINAL = frozenset({"completed", "failed", "cancelled", "interrupted", "unknown"})
 ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 ALIAS = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
@@ -133,12 +136,14 @@ class Settings:
     text_approved: bool
     tools_approved: bool
     manifest_key: Path | None = None
+    signed_application_tools: bool = False
 
     @classmethod
     def load(cls, path):
         data = strict_json(path.read_bytes())
-        expected = set(cls.__dataclass_fields__) - {"manifest_key"}
-        if not isinstance(data, dict) or not expected <= set(data) <= expected | {"manifest_key"}:
+        optional = {"manifest_key", "signed_application_tools"}
+        expected = set(cls.__dataclass_fields__) - optional
+        if not isinstance(data, dict) or not expected <= set(data) <= expected | optional:
             raise ValueError("invalid adapter configuration")
         parsed = urlsplit(data["gateway_url"])
         if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or
@@ -154,17 +159,20 @@ class Settings:
         if numeric is not None and numeric != ip:
             raise ValueError("gateway IP does not match the origin")
         tools = tuple(data["tools"])
+        signed_tools = data.get("signed_application_tools", False)
         listen = data["listen"]
         if (not ALIAS.fullmatch(data["alias"]) or listen not in ("127.0.0.1", "::1") or
                 not set(tools) <= TOOLS or len(tools) != len(set(tools)) or
                 type(data["text_approved"]) is not bool or type(data["tools_approved"]) is not bool or
-                (tools and not (data["text_approved"] and data["tools_approved"]))):
+                type(signed_tools) is not bool or
+                (signed_tools and not data.get("manifest_key")) or
+                ((tools or signed_tools) and not (data["text_approved"] and data["tools_approved"]))):
             raise ValueError("invalid model or tool policy")
         for field, low, high in (("port", 1024, 65535), ("timeout", 30, 900), ("context", 64000, 65536),
                                  ("output", 64, 8192), ("model_calls", 1, 12), ("tool_calls", 0, 8)):
             if type(data[field]) is not int or not low <= data[field] <= high:
                 raise ValueError("invalid adapter limit")
-        if data["output"] >= data["context"] or bool(tools) != bool(data["tool_calls"]):
+        if data["output"] >= data["context"] or bool(tools or signed_tools) != bool(data["tool_calls"]):
             raise ValueError("invalid context or tool budget")
         data["tools"] = tools
         for key in ("state", "run_dir", "ca"):

@@ -7,16 +7,21 @@ import type { Database } from '../../db/client.js'
 import { ApiError } from '../../http/errors.js'
 import type { createAuth } from '../auth/router.js'
 import { makeExchange, heartbeatMaxAge } from '../enrollment/router.js'
-import { activateComputeClients, computeClientFromInput, computeClientInput, importComputeClients, probeComputeClient, putComputeClient } from '../integrations/compute-service.js'
+import { activateComputeClients, approveComputeInput, approveComputePairing, computeClientFromInput, computeClientInput, importComputeClients, probeComputeClient, putComputeClient } from '../integrations/compute-service.js'
+import { revokeComputePairing } from '../integrations/compute-pairing.js'
 import { createConnectors } from '../integrations/connectors.js'
 import { appScopes, appType } from '../integrations/catalog.js'
-import { appDeployment, grantSchema, managedAppConfig, reference } from '../integrations/deployment.js'
-import { appKinds, importApplications, managedAppSecrets, managedAppTarget } from '../integrations/registry.js'
+import { appDeployment, grantSchema, managedAppConfig, reference, storedAppConfig } from '../integrations/deployment.js'
+import { appKinds, importApplications, managedAppDelegation, managedAppSecrets, managedAppTarget } from '../integrations/registry.js'
 import { createAppTransport } from '../integrations/transport.js'
 import { audit, conflict, invalid, securityBootstrap } from './bootstrap.js'
 import { credentialInput, vault } from './credentials.js'
 import { computeService, identitySelect, probeCompute } from './identities.js'
 import { pairApplication, pairingInput } from './pairing/exchange.js'
+import { carpentersPairingInput, pairCarpenters } from './pairing/carpenters.js'
+import { designPairingInput, pairDesign } from './pairing/design.js'
+import { pairTrading, tradingPairingInput } from './pairing/trading.js'
+import { requestProviderRevocation } from './pairing/revoke.js'
 import { securityZones, serviceKinds } from './zones.js'
 
 const uuid = z.uuid()
@@ -30,6 +35,10 @@ const update = z.strictObject({ revision, name: z.string().trim().min(1).max(100
 const credential = credentialInput.extend({ serviceRevision: revision })
 const action = z.strictObject({ revision, confirm: z.literal(true) })
 const grantInput = z.strictObject({ revision: z.number().int().nonnegative(), grant: grantSchema })
+function pairedAppConfig(raw: unknown) {
+  const app = storedAppConfig.safeParse(raw).data
+  return Boolean(app?.cpPairing || app?.design || app?.trading || app?.tradingPairing)
+}
 const revoked = () => new ApiError(409, 'SERVICE_REVOKED', 'The service identity has been revoked.')
 
 function parse<T>(schema: z.ZodType<T>, input: unknown): T {
@@ -55,22 +64,24 @@ export function createSecurityRouter(db: Database, auth: ReturnType<typeof creat
     ])
     const page = events.slice(0, 50)
     res.json({ timestamp: new Date().toISOString(), source: source?.source ?? 'LEGACY', computeSource: source?.computeSource ?? 'LEGACY', revision: source?.revision ?? 0, available: ready,
-      issuer: Boolean(env.SECURITY_ISSUER_FILE && env.SECURITY_ENROLLMENT_PORT), services,
+      issuer: Boolean(env.SECURITY_ISSUER_FILE && env.SECURITY_ENROLLMENT_PORT),
+      appIssuer: Boolean(env.SECURITY_ISSUER_FILE && env.SECURITY_APP_CERTIFICATES_ENABLED === '1'), services,
       zones: securityZones(env).summaries, grants, audit: page.map(row => ({ ...row, id: row.id.toString() })),
       nextAudit: events.length > 50 ? page.at(-1)!.id.toString() : null })
   })
 
   router.use(json({ limit: '34kb' }), auth.limitLogin, auth.requirePassword)
-  function write<T>(callback: (tx: Parameters<Parameters<Database['$transaction']>[0]>[0]) => Promise<T>) {
+  function write<T>(callback: (tx: Parameters<Parameters<Database['$transaction']>[0]>[0]) => Promise<T>, timeout?: number) {
     return db.$transaction(async tx => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(684215906)`
       await securityBootstrap(tx, env).installation()
       return callback(tx)
-    })
+    }, timeout ? { timeout } : undefined)
   }
 
   type Transaction = Parameters<Parameters<Database['$transaction']>[0]>[0]
   async function current(tx: Transaction, id: string, version: number) {
+    await tx.$queryRaw`SELECT id FROM "ServiceIdentity" WHERE id = ${id}::uuid FOR UPDATE`
     const row = await tx.serviceIdentity.findUnique({ where: { id, revision: version } })
     if (!row) throw conflict()
     if (row.state === 'REVOKED') throw revoked()
@@ -142,6 +153,7 @@ export function createSecurityRouter(db: Database, auth: ReturnType<typeof creat
     const updated = await write(async tx => {
       const row = await current(tx, id, input.revision)
       if (input.app) {
+        if (pairedAppConfig(row.config)) throw conflict()
         if (input.app.cp && input.app.cp.tenant !== row.tenant || !row.endpoint ||
           input.app.allowLive && !securityZones(env).endpoint(row.zone, row.kind, row.endpoint).zone.allowLive) throw invalid()
         managedAppTarget({ ...row, config: input.app, credentials: [] }, env)
@@ -162,6 +174,7 @@ export function createSecurityRouter(db: Database, auth: ReturnType<typeof creat
     const actor = res.locals.user!.id
     const result = await write(async tx => {
       const row = await current(tx, id, input.serviceRevision)
+      if (pairedAppConfig(row.config) && input.kind !== 'CA_TRUST') throw conflict()
       const metadata = await vault(tx, env).write(row, input, actor)
       await tx.serviceIdentity.update({ where: { id }, data: { revision: { increment: 1 }, testedRevision: null, testStatus: null } })
       await invalidate(tx, row)
@@ -176,11 +189,12 @@ export function createSecurityRouter(db: Database, auth: ReturnType<typeof creat
     const input = parse(action, req.body)
     const actor = res.locals.user!.id
     await write(async tx => {
+      await tx.$queryRaw`SELECT id FROM "ServiceIdentity" WHERE id = ${id}::uuid FOR UPDATE`
       const row = await tx.serviceIdentity.findUniqueOrThrow({ where: { id } })
       await vault(tx, env).revoke(id, target, input.revision, actor)
       const credential = await tx.serviceCredential.findUniqueOrThrow({ where: { id: target }, select: { kind: true } })
       if (credential.kind === 'TLS_CLIENT_KEY') {
-        await tx.serviceCertificate.updateMany({ where: { serviceId: id, role: 'APP_CLIENT' }, data: { state: 'REVOKED' } })
+        await tx.serviceCertificate.updateMany({ where: { serviceId: id, role: { in: ['APP_CLIENT', 'CP_APP_CLIENT', 'DESIGN_APP_CLIENT', 'TRADING_APP_CLIENT'] } }, data: { state: 'REVOKED' } })
       }
       await tx.serviceIdentity.update({ where: { id }, data: { revision: { increment: 1 }, testedRevision: null, testStatus: null } })
       await invalidate(tx, row)
@@ -189,7 +203,46 @@ export function createSecurityRouter(db: Database, auth: ReturnType<typeof creat
   })
 
   router.post('/services/:id/pair', async (req, res) => {
-    res.json(await pairApplication(db, parse(uuid, req.params.id), parse(pairingInput, req.body), res.locals.user!.id, env))
+    const id = parse(uuid, req.params.id)
+    const actor = res.locals.user!.id
+    const input = parse(z.union([carpentersPairingInput, pairingInput]), req.body)
+    res.json(input.version === '1' ? await pairCarpenters(db, id, input, actor, env) : await pairApplication(db, id, input, actor, env))
+  })
+
+  router.post('/services/:id/design-pair', async (req, res) => {
+    res.json(await pairDesign(db, parse(uuid, req.params.id), parse(designPairingInput, req.body), env, res.locals.user!.id))
+  })
+
+  router.post('/services/:id/trading-pair', async (req, res) => {
+    res.json(await pairTrading(db, parse(uuid, req.params.id), parse(tradingPairingInput, req.body), env, res.locals.user!.id))
+  })
+
+  router.post('/services/:id/reset-pairing', async (req, res) => {
+    const id = parse(uuid, req.params.id)
+    const { revision: version } = parse(action, req.body)
+    const actor = res.locals.user!.id
+    const result = await write(async tx => {
+      const row = await current(tx, id, version)
+      if (!['APP_CP', 'APP_DESIGN', 'APP_TRADING'].includes(row.kind) ||
+          !['PENDING', 'DISABLED'].includes(row.state)) throw conflict()
+      const { cp: _cp, cpPairing: _cpPairing, design: _design, trading: _trading,
+        tradingPairing: _tradingPairing, ...app } = storedAppConfig.parse(row.config)
+      const store = vault(tx, env)
+      const credentials = await tx.serviceCredential.findMany({ where: { serviceId: id, revokedAt: null, kind: { not: 'CA_TRUST' } } })
+      for (const entry of credentials) await store.revoke(id, entry.id, entry.revision, actor)
+      await tx.serviceCertificate.updateMany({ where: { serviceId: id, state: { not: 'REVOKED' } }, data: { state: 'REVOKED' } })
+      await tx.serviceExchange.deleteMany({ where: { serviceId: id } })
+      const integrations = await tx.appIntegration.findMany({ where: { targetRef: row.ref }, select: { id: true } })
+      await tx.serviceGrant.updateMany({ where: { integrationId: { in: integrations.map(entry => entry.id) }, revokedAt: null },
+        data: { revokedAt: new Date(), revision: { increment: 1 } } })
+      await tx.appIntegration.updateMany({ where: { targetRef: row.ref }, data: { enabled: false, drain: true,
+        status: 'DISABLED', checkedAt: null, version: { increment: 1 } } })
+      const updated = await tx.serviceIdentity.update({ where: { id }, data: { config: app, state: 'PENDING',
+        epoch: { increment: 1 }, revision: { increment: 1 }, testedRevision: null, testStatus: null, testedAt: null }, select: identitySelect })
+      await audit(tx, 'APP_PAIRING_RESET', id, updated.revision, actor)
+      return updated
+    })
+    res.json(result)
   })
 
   router.post('/services/:id/certificates/:fingerprint/revoke', async (req, res) => {
@@ -202,7 +255,7 @@ export function createSecurityRouter(db: Database, auth: ReturnType<typeof creat
       const cert = await tx.serviceCertificate.findUnique({ where: { fingerprint, serviceId: id } })
       if (!cert || cert.state === 'REVOKED') throw conflict()
       await tx.serviceCertificate.update({ where: { fingerprint }, data: { state: 'REVOKED' } })
-      if (cert.role === 'APP_CLIENT' && cert.state === 'CURRENT') {
+      if (['APP_CLIENT', 'CP_APP_CLIENT', 'DESIGN_APP_CLIENT', 'TRADING_APP_CLIENT'].includes(cert.role) && cert.state === 'CURRENT') {
         const credential = await tx.serviceCredential.findUnique({ where: { serviceId_kind: { serviceId: id, kind: 'TLS_CLIENT_KEY' } } })
         if (credential && !credential.revokedAt) await vault(tx, env).revoke(id, credential.id, credential.revision, actor)
       }
@@ -239,11 +292,11 @@ export function createSecurityRouter(db: Database, auth: ReturnType<typeof creat
       } else if (row.kind === 'APP_COMPUTE_CLIENT') await probeComputeClient(db, row.config)
       else if (row.kind.startsWith('APP_')) {
         const target = managedAppTarget(row, env)
-        if (target.type === 'DESIGN') status = 'CONTRACT_PENDING'
+        if (target.type === 'DESIGN' && !target.design) status = 'CONTRACT_PENDING'
         else {
           if (target.type === 'CP') await vault(db, env).material(id, version, ['DELEGATION_KEY'], true)
-          const client = createConnectors(createAppTransport(env, undefined, managedAppSecrets(db, env, true)))
-          const scopes = await client.probe(target, AbortSignal.timeout(target.timeoutMs + 500))
+          const client = createConnectors(createAppTransport(env, undefined, managedAppSecrets(db, env, true)), managedAppDelegation(db, env, true))
+          const scopes = await client.probe(target, AbortSignal.timeout(target.timeoutMs + 500), true)
           if (!scopes.length) status = 'CONTRACT_PENDING'
         }
       } else await probeCompute(db, row, env)
@@ -304,12 +357,23 @@ export function createSecurityRouter(db: Database, auth: ReturnType<typeof creat
         if (previous && await tx.inferenceJob.count({ where: { nodeId: previous.id,
           OR: [{ status: { in: ['RUNNING', 'CANCEL_REQUESTED'] } }, { held: true }] } })) throw conflict()
       }
+      if (state === 'REVOKED' && row.kind === 'APP_COMPUTE_CLIENT' &&
+          await tx.appComputePairing.findUnique({ where: { serviceId: id } })) {
+        await revokeComputePairing(tx, id, env, res.locals.user!.id)
+        return tx.serviceIdentity.findUniqueOrThrow({ where: { id }, select: identitySelect })
+      }
       const becameRevoked = state === 'REVOKED'
+      const actor = res.locals.user!.id
+      const providerRevoked = becameRevoked ? await requestProviderRevocation(tx, row, env, actor) : undefined
       const result = await tx.serviceIdentity.update({ where: { id }, data: { state, revision: { increment: 1 },
         testedRevision: state === 'ACTIVE' ? version + 1 : null, ...(becameRevoked ? { epoch: { increment: 1 } } : {}),
         ...(state === 'ACTIVE' && row.kind.startsWith('COMPUTE_') ? { managedAt: new Date() } : {}),
       }, select: identitySelect })
       if (becameRevoked) {
+        const activeCredentials = await tx.serviceCredential.findMany({ where: { serviceId: id, revokedAt: null },
+          select: { id: true, revision: true } })
+        const store = vault(tx, env)
+        for (const entry of activeCredentials) await store.revoke(id, entry.id, entry.revision, actor)
         await tx.serviceCertificate.updateMany({ where: { serviceId: id }, data: { state: 'REVOKED' } })
         await tx.serviceExchange.updateMany({ where: { serviceId: id }, data: { expiresAt: new Date() } })
       }
@@ -318,8 +382,8 @@ export function createSecurityRouter(db: Database, auth: ReturnType<typeof creat
       }
       await invalidate(tx, row)
       await audit(tx, 'SERVICE_' + state, id, result.revision, res.locals.user!.id)
-      return result
-    })
+      return { ...result, ...(providerRevoked === undefined ? {} : { providerRevoked }) }
+    }, state === 'REVOKED' ? 12_000 : undefined)
     res.json(result)
   })
 
@@ -358,6 +422,11 @@ export function createSecurityRouter(db: Database, auth: ReturnType<typeof creat
       await audit(tx, 'GRANT_REVOKED', undefined, input.revision + 1, res.locals.user!.id)
     })
     res.sendStatus(204)
+  })
+
+  router.post('/services/:id/approve-app-compute', async (req, res) => {
+    const id = parse(uuid, req.params.id)
+    res.json(await approveComputePairing(db, id, parse(approveComputeInput, req.body), res.locals.user!.id, env))
   })
 
   router.put('/app-compute-clients', async (req, res) => {

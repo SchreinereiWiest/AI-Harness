@@ -12,6 +12,17 @@ export interface AssistantSelection {
 }
 export type ChatSubmission = ({ text: string; voiceId?: string; resultId?: string; resultVersion?: number } & AssistantSelection) |
   ({ action: 'retry' | 'regenerate' | 'continue'; turnId: string } & AssistantSelection)
+export interface AssistantProfilePolicy {
+  integrationIds?: string[]
+  tools?: string[]
+  dataClasses?: ('PUBLIC' | 'INTERNAL' | 'PERSONAL' | 'CONFIDENTIAL' | 'RESTRICTED')[]
+  allowDrafts?: boolean
+  allowWrites?: boolean
+  contextTokens?: number
+  runtimeMs?: number
+  modelCalls?: number
+  toolCalls?: number
+}
 export interface AssistantProfile {
   id: string
   version: number
@@ -23,6 +34,7 @@ export interface AssistantProfile {
   defaultOutput?: number
   maxOutput?: number
   systemPrompt?: string
+  policy?: AssistantProfilePolicy
 }
 export interface AssistantOptions {
   modes: ChatCapability[]

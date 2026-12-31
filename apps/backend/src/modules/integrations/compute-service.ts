@@ -19,7 +19,9 @@ import type { InferenceRequest } from '@ai-harness/shared'
 import { createJobStore } from '../inference/store.js'
 import { maxOutput, parseInferenceRequest, readInferenceConfig } from '../inference/validation.js'
 import { assertVisionInput, visionVersion } from '../inference/vision.js'
+import { confirmComputePairing, createComputePairingRouter } from './compute-pairing.js'
 import { audit, conflict, invalid, securityBootstrap } from '../security/bootstrap.js'
+import { activeArtifact, artifactPolicy, artifactReceipt, closeArtifact, putArtifactGrant, readAppImage, uploadArtifact } from './compute-artifacts.js'
 import { reference } from './deployment.js'
 
 const hex = z.string().regex(/^[a-f0-9]{64}$/)
@@ -31,12 +33,20 @@ const clientConfig = z.strictObject({
   images: z.array(z.strictObject({ id: uuid, sha256: hex })).max(512),
   uploads: z.array(z.strictObject({ id: uuid, turnId: uuid, sourceHash: hex, imageHash: hex,
     bytes: z.number().int().max(maxImageBytes).positive() })).max(64).default([]),
+  artifacts: artifactPolicy.optional(),
   model: z.strictObject({ nodeId: uuid, name: z.string().min(1).max(256), digest: z.string().min(1).max(256) }).optional(),
   contextTokens: z.number().int().min(2048).max(32768), outputTokens: z.number().int().min(64).max(2048),
   embedding: z.strictObject({ modelDigest: z.string().regex(/^sha256:[a-f0-9]{64}$/),
     space: z.string().max(128), preprocessing: z.string().max(128) }).optional(),
 })
-type Client = z.infer<typeof clientConfig>
+type Client = z.infer<typeof clientConfig> & { staged?: boolean }
+type ClientReader = Pick<Database, 'securityInstallation' | 'serviceIdentity' | 'appComputeGeneration'>
+export const approveComputeInput = z.strictObject({
+  revision: z.number().int().positive(), confirm: z.literal(true), fingerprint: hex,
+  ownerId: uuid, model: clientConfig.shape.model, embedding: clientConfig.shape.embedding,
+  contextTokens: clientConfig.shape.contextTokens.default(4096), outputTokens: clientConfig.shape.outputTokens.default(1024),
+})
+const pairedPolicy = clientConfig.omit({ tokenSha256: true, certificateSha256: true })
 export const computeClientInput = clientConfig.omit({ tokenSha256: true }).extend({
   bearer: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
 })
@@ -85,13 +95,15 @@ async function checkInput(db: Pick<Database, 'resultFile'>, client: Client, sele
   }
 }
 
-export function createAppComputeApi(db: Database, clients: (reader?: Pick<Database, 'securityInstallation' | 'serviceIdentity'>) => Promise<Client[]>, stopping: () => boolean,
-  embedding = (): MultimodalDeployment | undefined | Promise<MultimodalDeployment | undefined> => undefined) {
+export function createAppComputeApi(db: Database, clients: (reader?: ClientReader) => Promise<Client[]>, stopping: () => boolean,
+  embedding = (): MultimodalDeployment | undefined | Promise<MultimodalDeployment | undefined> => undefined,
+  env = process.env) {
   const app = express()
   const queue = createJobStore(db, readInferenceConfig())
   const files = createFileStore(db)
   app.disable('x-powered-by')
   app.use(requestContext)
+  app.use('/api/app-compute/v1/pairing', createComputePairingRouter(db, stopping, env))
   app.use('/api/app-compute/v1', async (req, res, next) => {
     if (stopping()) throw unavailable()
     if (!(req.socket instanceof TLSSocket) || !req.socket.authorized || req.headersDistinct.origin ||
@@ -101,6 +113,11 @@ export function createAppComputeApi(db: Database, clients: (reader?: Pick<Databa
     const tokenHash = token && digest(token)
     const client = tokenHash && (await clients().catch(() => [])).find(entry => timingSafeEqual(Buffer.from(entry.tokenSha256, 'hex'), Buffer.from(tokenHash, 'hex')))
     if (!client || !client.enabled || !certificate.raw || digest(certificate.raw) !== client.certificateSha256) throw unauthorized()
+    if (client.staged) {
+      if (!client.artifacts || req.method !== 'GET' || req.path !== '/capabilities' || req.originalUrl.includes('?')) throw unauthorized()
+      await confirmComputePairing(db, client.artifacts.serviceId, client.certificateSha256, env)
+    }
+    res.set('Cache-Control', 'no-store')
     res.locals.computeService = client
     next()
   }, rateLimit({ windowMs: 60_000, limit: 90, legacyHeaders: false,
@@ -124,12 +141,33 @@ export function createAppComputeApi(db: Database, clients: (reader?: Pick<Databa
     const available: string[] = []
     if (await model(client).then(() => true, () => false)) available.push(visionVersion)
     if (embeddingMatches(client, await embedding())) available.push(multimodalVersion)
-    res.json({ version: 1, dataPolicy: 'LOCAL_ONLY', available,
-      pending: [visionVersion, multimodalVersion].filter(version => !available.includes(version)) })
+    const permitted = client.artifacts ? available.filter(version => client.artifacts!.scopes.some(scope =>
+      version === (scope === 'design-library-tagging' ? visionVersion : multimodalVersion))) : available
+    res.json({ version: 1, dataPolicy: 'LOCAL_ONLY', available: permitted,
+      pending: [visionVersion, multimodalVersion].filter(version => !permitted.includes(version)) })
+  })
+
+  app.put('/api/app-compute/v1/artifact-grants/:id', async (req, res) => {
+    res.json(await putArtifactGrant(db, res.locals.computeService as Client, req.params.id, req.body))
+  })
+  app.get('/api/app-compute/v1/artifact-grants/:id', async (req, res) => {
+    const row = await activeArtifact(db, res.locals.computeService as Client, req.params.id)
+    res.json({ ...artifactReceipt(row), jobId: row.jobId })
+  })
+  app.post('/api/app-compute/v1/artifact-grants/:id/close', async (req, res) => {
+    const body = z.strictObject({ version: z.literal(1) }).safeParse(req.body)
+    if (!body.success) throw invalid()
+    const id = await closeArtifact(db, res.locals.computeService as Client, req.params.id)
+    await cleanupComputeArtifacts(db, id)
+    res.json({ version: 1, id, cleaned: true })
   })
 
   app.put('/api/app-compute/v1/assets/:id', express.raw({ type: 'image/png', limit: maxImageBytes, inflate: false }), async (req, res) => {
     const client = res.locals.computeService as Client
+    if (client.artifacts) {
+      res.status(201).json(await uploadArtifact(db, client, req.params.id, req.get('X-Content-Sha256'), req.body))
+      return
+    }
     const id = uuid.safeParse(req.params.id)
     const grant = id.success && client.uploads?.find(value => value.id === id.data)
     if (!grant) throw missing()
@@ -169,10 +207,24 @@ export function createAppComputeApi(db: Database, clients: (reader?: Pick<Databa
     const fingerprint = serviceKey(client, selection)
     const job = await db.$transaction(async tx => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(684215906)`
-      const latest = (await clients(tx).catch(() => [])).find(entry => entry.id === client.id && entry.enabled)
+      const latest = (await clients(tx).catch(() => [])).find(entry => entry.id === client.id && entry.enabled &&
+        !entry.staged && entry.tokenSha256 === client.tokenSha256 && entry.certificateSha256 === client.certificateSha256)
       if (!latest || latest.tokenSha256 !== client.tokenSha256 || latest.certificateSha256 !== client.certificateSha256 ||
           serviceKey(latest, selection) !== fingerprint) throw unauthorized()
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(684215901)`
+      if (client.artifacts) {
+        const grant = await activeArtifact(tx, latest, item)
+        const image = imageOf(selection)
+        if (!image || image.id !== grant.id || image.sha256 !== grant.binding.sha256 || input.data.purpose !== grant.binding.purpose ||
+            !await tx.appComputeArtifactGrant.count({ where: { id: grant.id, payload: { not: null } } })) throw missing()
+        if (grant.jobId) return tx.inferenceJob.findUniqueOrThrow({ where: { id: grant.jobId } })
+        const row = await queue.enqueueArtifact(tx, client.ownerId, randomUUID(), selection, grant.expiresAt)
+        const attached = await tx.appComputeArtifactGrant.updateMany({ where: { id: grant.id, jobId: null,
+          closedAt: null, expiresAt: { gt: new Date() } }, data: { jobId: row.id } })
+        if (!attached.count) throw conflict()
+        await tx.appComputeRequest.create({ data: { clientId: client.id, sourceItem: item, fingerprint, jobId: row.id } })
+        return row
+      }
       await checkInput(tx, client, selection)
       const previous = await tx.appComputeRequest.findUnique({
         where: { clientId_sourceItem_fingerprint: { clientId: client.id, sourceItem: item, fingerprint } },
@@ -191,9 +243,13 @@ export function createAppComputeApi(db: Database, clients: (reader?: Pick<Databa
     if (!key.success) throw missing()
     const claim = await db.appComputeRequest.findUnique({ where: { jobId: key.data }, include: { job: true } })
     if (!claim || claim.clientId !== client.id || claim.job.ownerId !== client.ownerId) throw missing()
+    if (client.artifacts) {
+      const row = await activeArtifact(db, client, claim.sourceItem)
+      if (row.jobId !== key.data) throw missing()
+    }
     let selection
     try { selection = parseInferenceRequest(claim.job.request) } catch { throw missing() }
-    await checkInput(db, client, selection)
+    if (!client.artifacts) await checkInput(db, client, selection)
     if (claim.fingerprint !== serviceKey(client, selection)) throw missing()
     return claim.job
   }
@@ -203,7 +259,10 @@ export function createAppComputeApi(db: Database, clients: (reader?: Pick<Databa
     const job = await ownJob(req.params.id, client)
     const result = job.status === 'SUCCEEDED' && job.text && job.payloadUntil && job.payloadUntil > new Date()
       ? job.kind === 'MULTIMODAL_EMBED' ? { metadata: JSON.parse(job.text) as unknown, vectors: job.embeddings }
-        : JSON.parse(job.text) as unknown : null
+        : (() => {
+          const value = JSON.parse(job.text)
+          return client.artifacts ? { observations: value.observations } : value
+        })() : null
     res.json({ id: job.id, status: job.status, reason: job.reason, result })
   })
   app.post('/api/app-compute/v1/jobs/:id/cancel', async (req, res) => {
@@ -235,7 +294,7 @@ export async function createAppComputeListener(db: Database, compute: ComputeMod
   if (config.clients && (await db.securityInstallation.findFirst())?.computeSource !== 'MANAGED') await loadClients(config.clients)
   const server = createServer({ cert, key, ca, requestCert: true, rejectUnauthorized: true, minVersion: 'TLSv1.2',
     requestTimeout: 8000, headersTimeout: 5000, keepAliveTimeout: 1500, maxHeaderSize: 8192 },
-  createAppComputeApi(db, (reader) => configuredClients(reader ?? db, env), stopping, () => multimodalDeployment(compute)))
+  createAppComputeApi(db, (reader) => configuredClients(reader ?? db, env), stopping, () => multimodalDeployment(compute), env))
   server.maxConnections = 32
   server.setTimeout(10000, socket => socket.destroy())
   let previous = digest(Buffer.concat([key, cert, ca]))
@@ -258,17 +317,34 @@ async function loadClients(path: string) {
   return values
 }
 
-async function configuredClients(db: Pick<Database, 'securityInstallation' | 'serviceIdentity'>, env: NodeJS.ProcessEnv) {
+async function configuredClients(db: ClientReader, env: NodeJS.ProcessEnv): Promise<Client[]> {
   const current = await db.securityInstallation.findFirst()
   if (env.SECURITY_INSTALLATION_FILE || current?.computeSource === 'MANAGED') await securityBootstrap(db, env).installation()
   if (current?.computeSource !== 'MANAGED') return env.APP_COMPUTE_CLIENTS_FILE ? loadClients(env.APP_COMPUTE_CLIENTS_FILE) : []
   const rows = await db.serviceIdentity.findMany({ where: { kind: 'APP_COMPUTE_CLIENT', state: 'ACTIVE' },
     select: { ref: true, tenant: true, config: true, revision: true, testedRevision: true } })
-  return rows.flatMap(row => {
+  const staticClients = rows.flatMap(row => {
     const client = clientConfig.safeParse(row.config)
     return client.success && client.data.id === row.ref && client.data.tenant === row.tenant &&
       row.testedRevision === row.revision ? [client.data] : []
   })
+  if (env.SECURITY_APP_COMPUTE_PAIRING_ENABLED !== '1') return staticClients
+  const now = new Date()
+  const generations = await db.appComputeGeneration.findMany({
+    where: { expiresAt: { gt: now }, OR: [{ state: { in: ['CURRENT', 'PREVIOUS'] } }, { state: 'STAGED', confirmBy: { gt: now } }],
+      pairing: { approvedAt: { not: null }, service: { state: 'ACTIVE' } } },
+    include: { pairing: { include: { service: true } } },
+  })
+  return [...staticClients, ...generations.flatMap((generation): Client[] => {
+    const { pairing } = generation
+    const row = pairing.service
+    const parsed = pairedPolicy.safeParse(row.config)
+    if (!parsed.success || row.testedRevision !== row.revision || !parsed.data.artifacts ||
+        parsed.data.artifacts.serviceId !== pairing.serviceId || parsed.data.artifacts.audience !== env.APP_COMPUTE_AUDIENCE ||
+        parsed.data.id !== row.ref || parsed.data.tenant !== pairing.tenant || parsed.data.project !== pairing.project ||
+        parsed.data.subject !== pairing.subject) return []
+    return [{ ...parsed.data, tokenSha256: generation.tokenHash, certificateSha256: generation.fingerprint, staged: generation.state === 'STAGED' }]
+  })]
 }
 
 export async function putComputeClient(db: Database, client: Client, revision: number, actor: string, env: NodeJS.ProcessEnv, staged = false) {
@@ -329,8 +405,9 @@ export function computeClientFromInput(input: z.infer<typeof computeClientInput>
   return { ...client, tokenSha256: digest(bearer) }
 }
 
-export async function probeComputeClient(db: Database, raw: unknown) {
-  const client = clientConfig.parse(raw)
+export async function probeComputeClient(db: Pick<Database, 'user' | 'computeNode'>, raw: unknown) {
+  const full = clientConfig.safeParse(raw)
+  const client = full.success ? full.data : pairedPolicy.parse(raw)
   if (!client.enabled || !await db.user.findUnique({ where: { id: client.ownerId }, select: { id: true } })) throw invalid()
   if (client.model) {
     const node = await db.computeNode.findUnique({ where: { id: client.model.nodeId } })
@@ -341,13 +418,67 @@ export async function probeComputeClient(db: Database, raw: unknown) {
   if (!client.model && !client.embedding) throw invalid()
 }
 
+export async function approveComputePairing(db: Database, id: string, input: z.infer<typeof approveComputeInput>,
+  admin: string, env: NodeJS.ProcessEnv) {
+  return db.$transaction(async tx => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(684215906)`
+    const install = await securityBootstrap(tx, env).installation()
+    if (install.computeSource !== 'MANAGED') throw conflict()
+    const pairing = await tx.appComputePairing.findUnique({ where: { serviceId: id }, include: { service: true } })
+    if (!pairing || pairing.approvedAt || pairing.service.state !== 'PENDING' || pairing.service.revision !== input.revision ||
+        pairing.bootstrap !== input.fingerprint || pairing.audience !== env.APP_COMPUTE_AUDIENCE) throw conflict()
+    if (pairing.scopes.includes('design-library-tagging') !== Boolean(input.model) ||
+        pairing.scopes.includes('design-library-embedding') !== Boolean(input.embedding)) throw invalid()
+    const model = input.model
+    const client = pairedPolicy.parse({
+      id: pairing.service.ref, version: 1, subject: pairing.subject, tenant: pairing.tenant, project: pairing.project, enabled: true,
+      ownerId: input.ownerId, artifacts: { serviceId: id, audience: pairing.audience, scopes: pairing.scopes },
+      images: [], model, embedding: input.embedding, contextTokens: input.contextTokens, outputTokens: input.outputTokens,
+    })
+    await probeComputeClient(tx, { ...client, certificateSha256: input.fingerprint, tokenSha256: input.fingerprint })
+    await tx.appComputePairing.update({ where: { serviceId: id }, data: { approvedAt: new Date() } })
+    await tx.serviceIdentity.update({ where: { id }, data: { state: 'ACTIVE', revision: input.revision + 1,
+      testedRevision: input.revision + 1, testStatus: 'VERIFIED', testedAt: new Date(), config: client } })
+    await audit(tx, 'APP_COMPUTE_PAIRING_APPROVED', id, input.revision + 1, admin)
+    return { id, revision: input.revision + 1 }
+  })
+}
+
 export async function assertAppComputeLease(db: Database, jobId: string) {
   const request = await db.appComputeRequest.findUnique({ where: { jobId }, include: { job: true } })
   if (!request) return
   const clients = await configuredClients(db, process.env)
-  const client = clients.find(entry => entry.id === request.clientId && entry.enabled)
+  const client = clients.find(entry => entry.id === request.clientId && entry.enabled && !entry.staged)
   if (!client || client.ownerId !== request.job.ownerId) throw unauthorized()
   const selection = parseInferenceRequest(request.job.request)
   if (serviceKey(client, selection) !== request.fingerprint) throw unauthorized()
-  await checkInput(db, client, selection)
+  if (client.artifacts) {
+    const grant = await activeArtifact(db, client, request.sourceItem)
+    if (grant.jobId !== jobId) throw unauthorized()
+  } else await checkInput(db, client, selection)
+}
+
+export function computeArtifactReader(db: Database, files: ReturnType<typeof createFileStore>) {
+  return async (ref: import('@ai-harness/shared').ArtifactInputRef, owner: string, jobId?: string) => {
+    const grant = jobId && await db.appComputeArtifactGrant.findUnique({ where: { jobId }, select: { id: true } })
+    return grant && jobId ? readAppImage(db, jobId, owner, ref) : files.read(ref.id, owner, ref.revision, ref.sha256)
+  }
+}
+
+export async function cleanupComputeArtifacts(db: Database, id?: string) {
+  const now = new Date()
+  const expired = { OR: [{ closedAt: { not: null } }, { expiresAt: { lte: now } }] }
+  if (!id) {
+    await db.appComputeExchange.deleteMany({ where: { expiresAt: { lte: now } } })
+    await db.appComputeArtifactGrant.deleteMany({ where: { jobId: null, expiresAt: { lte: new Date(+now - 86_400_000) } } })
+  }
+  await db.appComputeArtifactGrant.updateMany({ where: { id, ...expired, payload: { not: null } }, data: { payload: null } })
+  const jobs = await db.appComputeArtifactGrant.findMany({ where: { id, ...expired, job: { is: { OR: [
+    { status: { in: ['QUEUED', 'WAITING_RESOURCES', 'RUNNING'] } }, { payloadUntil: { not: null } },
+  ] } } }, select: { jobId: true, ownerId: true }, take: 64 })
+  const queue = createJobStore(db, readInferenceConfig())
+  for (const grant of jobs) if (grant.jobId) {
+    await queue.cancel(grant.jobId, grant.ownerId, false)
+    await queue.erase(grant.jobId, grant.ownerId)
+  }
 }

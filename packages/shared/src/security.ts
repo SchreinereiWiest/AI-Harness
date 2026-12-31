@@ -15,7 +15,7 @@ export interface NodeInventory {
   contract: 1
   cpu: number
   ramMiB: number
-  gpus: { id: string; memoryMiB: number }[]
+  gpus: { id: string; memoryMiB: number; model?: string; availableMiB?: number }[]
   providers: { id: string; version: string; ready: boolean; bridgePin?: string; toolContract?: number }[]
   models?: { name: string; digest: string }[]
 }
@@ -54,7 +54,9 @@ export interface ServiceIdentityView {
   testedAt: string | null
   observedAt: string | null
   inventory: NodeInventory | null
-  credentials: { id: string; kind: string; revision: number; expiresAt: string | null; revokedAt: string | null }[]
+  appComputePairing?: { tenant: string; subject: string; project: string; peer: string; audience: string;
+    bootstrap: string; scopes: string[]; approvedAt: string | null } | null
+  credentials: { id: string; kind: string; revision: number; expiresAt: string | null; revokedAt: string | null; createdAt?: string; lastUsedAt?: string | null }[]
   certificates: { fingerprint: string; name: string; role: string; serial: string; issuer: string; state: string;
     validFrom: string; expiresAt: string; retireAt: string | null }[]
 }
@@ -66,6 +68,7 @@ export interface SecuritySnapshot {
   revision: number
   available: boolean
   issuer: boolean
+  appIssuer?: boolean
   services: ServiceIdentityView[]
   zones: { id: string; kinds: string[]; dnsSuffix: string; ports: number[] }[]
   audit: { id: string; actorId: string | null; serviceId: string | null; event: string; revision: number | null; createdAt: string }[]

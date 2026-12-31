@@ -1,8 +1,7 @@
-import { X509Certificate } from 'node:crypto'
+import { randomUUID, X509Certificate } from 'node:crypto'
 import { runtimeCandidates } from './pool.js'
 import { certFingerprint } from '../security/pki.js'
 import { vault } from '../security/credentials.js'
-import { randomUUID } from 'node:crypto'
 import { setTimeout as wait } from 'node:timers/promises'
 import { TLSSocket } from 'node:tls'
 import express, { type Request } from 'express'
@@ -12,6 +11,7 @@ import type { AgentMessage, AgentModelRequest, AgentToolCall } from '@ai-harness
 import type { Database } from '../../db/client.js'
 import { ApiError } from '../../http/errors.js'
 import { log } from '../../logging.js'
+import { runProfile } from '../assistant/profiles.js'
 import { inferenceConfiguration } from '../compute/registry.js'
 import { createJobStore, json, terminal } from '../inference/store.js'
 import { maxOutput, parseScheduledInference, readInferenceConfig } from '../inference/validation.js'
@@ -27,7 +27,7 @@ import { isTool, tools, toolsForRun, toolResult, toolSchema } from './tool-catal
 
 const identifier = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/)
 const call = z.object({ id: identifier, type: z.literal('function'), function: z.object({
-  name: identifier, arguments: z.string().max(2048),
+  name: identifier, arguments: z.string().max(4096),
 }) })
 const message = z.strictObject({ role: z.enum(['system', 'user', 'assistant', 'tool']), content: z.string().max(49152).nullable(),
   tool_call_id: identifier.optional(), tool_calls: z.array(call).min(1).max(4).optional() })
@@ -143,7 +143,8 @@ export function createAgentGateway(db: Database, config: AgentConfig, accepting:
     try {
       const job = await locked(db, async (tx) => {
         const run = await authorized(req, runId.data, callbackToken, requestId, tx)
-        const runTools = toolsForRun(config.tools, run.appBindings)
+        const profile = await runProfile(tx, run.id)
+        const runTools = toolsForRun(config.tools, run.appBindings, profile?.policy)
         if (data.tools.some(({ function: tool }) => !isTool(tool.name) || !runTools.includes(tool.name))) throw denied(requestId, 'policy')
         for (const name of runTools) if (isAppOperation(name)) {
           await authorizeOperation(tx, run.session.ownerId, run.appBindings, name, null)
@@ -154,7 +155,7 @@ export function createAgentGateway(db: Database, config: AgentConfig, accepting:
           if (previous.fingerprint !== hash || !previous.jobId) throw new ApiError(409, 'IDEMPOTENCY_CONFLICT', 'The request key was already used.')
           return tx.inferenceJob.findUniqueOrThrow({ where: { id: previous.jobId } })
         }
-        if (modelSteps.length >= config.modelCalls || modelSteps.some((step) => step.fingerprint === hash ||
+        if (modelSteps.length >= Math.min(config.modelCalls, profile?.policy?.modelCalls ?? Infinity) || modelSteps.some((step) => step.fingerprint === hash ||
             step.job?.status !== 'SUCCEEDED') || run.steps.some((step) => ['PENDING', 'EXECUTING'].includes(step.state))) throw busy()
         const previousJobs = await tx.inferenceJob.findMany({ where: { agentStep: { runId: run.id }, status: 'SUCCEEDED' },
           select: { toolCalls: true } })
@@ -186,19 +187,37 @@ export function createAgentGateway(db: Database, config: AgentConfig, accepting:
           return { role: entry.role, content: entry.content }
         })
         if (seen.size !== completed.size || !['tool', 'user'].includes(messages.at(-1)?.role ?? '')) throw invalid()
-        const node = await tx.computeNode.findUnique({ where: { id: config.model.nodeId } })
-        const policy = node && inferenceConfiguration(node).models.find((value) =>
-          value.name === config.model.name && value.digest === config.model.digest && value.kinds.includes('CHAT'))
         const enabledTools = data.tool_choice === 'none' ? [] : data.tools.map((tool) => tool.function.name)
-        if (!node?.enabled || !node.inferenceEnabled || node.inferenceDrain || !policy?.agent || policy.maxContext < config.context ||
-            (enabledTools.length && !policy.agentTools) || (config.thinking && !policy.thinking)) throw denied(requestId, 'policy')
-        const context = config.context
-        const outputTokens = Math.min(maxOutput(policy), config.output, config.totalOutput - modelSteps.length * config.output,
+        const context = Math.min(config.context, profile?.policy?.contextTokens ?? Infinity)
+        const localOnly = runTools.some(isAppOperation)
+        const routing = config.modelRouting
+        const approved = profile?.models.length ? profile.models.filter(model => model.name === config.model.name &&
+          model.digest === config.model.digest).map(model => model.nodeId) : undefined
+        const searchIds = routing === 'MANUAL' ? [config.model.nodeId].filter(id => !approved || approved.includes(id)) : approved
+        const permitted = config.modelZones || routing === 'AUTO' && localOnly ? await tx.serviceIdentity.findMany({
+          where: { kind: 'COMPUTE_INFERENCE', state: 'ACTIVE', managedAt: { not: null },
+            zone: config.modelZones ? { in: config.modelZones } : undefined,
+            nodeId: searchIds ? { in: searchIds } : { not: null } },
+          select: { nodeId: true, revision: true, testedRevision: true },
+        }).then(entries => entries.flatMap(row => row.nodeId && row.revision === row.testedRevision ? [row.nodeId] : [])) : searchIds
+        const nodes = await tx.computeNode.findMany({ where: { enabled: true, inferenceEnabled: true, inferenceDrain: false,
+          ...(permitted ? { id: { in: permitted } } : {}) }, take: 256 })
+        const requestedOutput = Math.min(config.output, profile?.maxOutput ?? Infinity, config.totalOutput - modelSteps.length * config.output,
           data.max_tokens ?? data.max_completion_tokens ?? config.output)
-        if (outputTokens < 1) throw busy()
-        const input = parseScheduledInference({ kind: 'CHAT', routing: 'MANUAL', agent: true, model: config.model,
+        if (requestedOutput < 1) throw busy()
+        const candidates = nodes.flatMap(node => {
+          const policy = inferenceConfiguration(node).models.find(value =>
+            value.name === config.model.name && value.digest === config.model.digest && value.kinds.includes('CHAT'))
+          return policy?.agent && policy.memoryMiB && policy.maxContext >= context &&
+            (!enabledTools.length || policy.agentTools) && (!config.thinking || policy.thinking)
+            ? [{ id: node.id, output: maxOutput(policy) }] : []
+        })
+        if (!candidates.length) throw denied(requestId, 'policy')
+        const outputTokens = Math.min(requestedOutput, Math.max(...candidates.map(entry => entry.output)))
+        const input = parseScheduledInference({ kind: 'CHAT', routing, agent: true, model: config.model,
           messages, contextTokens: context, outputTokens, thinking: config.thinking, tools: enabledTools,
-          ...(runTools.some(isAppOperation) ? { localOnly: true } : {}) }) as AgentModelRequest
+          ...(routing === 'AUTO' ? { allowedNodes: candidates.filter(entry => entry.output >= outputTokens).map(entry => entry.id) } : {}),
+          ...(localOnly ? { localOnly: true } : {}) }) as AgentModelRequest
         if (Buffer.byteLength(JSON.stringify(messages)) + outputTokens +
             Buffer.byteLength(JSON.stringify(enabledTools.filter(isTool).map(toolSchema))) > context) throw invalid()
         const now = Date.now()
@@ -343,6 +362,8 @@ export function createAgentGateway(db: Database, config: AgentConfig, accepting:
     const hash = fingerprint([name, tool.version, parsed.data])
     const decision = await locked(db, async tx => {
       const run = await authorized(req, runId, token, requestId, tx)
+      const profile = await runProfile(tx, run.id)
+      if (!toolsForRun(config.tools, run.appBindings, profile?.policy).includes(name)) throw denied(requestId, 'policy')
       const access = await authorizeOperation(tx, run.session.ownerId, run.appBindings, name, parsed.data, undefined, derivedResource(run, name, parsed.data))
       await authorizeDesignArtifact(tx, run, name, parsed.data, requestId)
       const previous = run.steps.find(step => step.key === 'tool:' + key)
@@ -362,7 +383,8 @@ export function createAgentGateway(db: Database, config: AgentConfig, accepting:
         await tx.agentStep.update({ where: { id: previous.id }, data: { state: 'EXECUTING' } })
         return { run, stepId: previous.id, approved, access }
       }
-      if (run.steps.filter(step => step.kind === 'TOOL').length >= config.toolCalls ||
+      if (run.steps.filter(step => step.kind === 'TOOL').length >= Math.min(config.toolCalls,
+          profile?.policy?.toolCalls ?? Infinity) ||
           run.steps.some(step => ['PENDING', 'EXECUTING'].includes(step.state))) throw busy()
       const latest = await tx.inferenceJob.findFirst({ where: { agentStep: { runId: run.id }, status: 'SUCCEEDED' },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: { toolCalls: true } })
@@ -470,7 +492,8 @@ export function createAgentGateway(db: Database, config: AgentConfig, accepting:
     const hash = fingerprint([name, tool.version, parsed.data])
     const result = await locked(db, async (tx) => {
       const run = await authorized(req, runId.data, header(req, 'x-harness-delegation'), requestId, tx)
-      if (!toolsForRun(config.tools, run.appBindings).includes(name)) throw denied(requestId, 'policy')
+      const profile = await runProfile(tx, run.id)
+      if (!toolsForRun(config.tools, run.appBindings, profile?.policy).includes(name)) throw denied(requestId, 'policy')
       const owner = await tx.user.findUniqueOrThrow({ where: { id: run.session.ownerId }, select: { role: true } })
       if (!tool.roles.includes(owner.role) || !tool.agents.includes(run.session.agentId)) throw denied(requestId, 'policy')
       const previous = run.steps.find((step) => step.key === 'tool:' + key.data)
@@ -491,7 +514,8 @@ export function createAgentGateway(db: Database, config: AgentConfig, accepting:
           revision: { increment: 1 }, events: audit(run, allowed ? 'TOOL_COMPLETED' : 'TOOL_DENIED') } })
         return output
       }
-      if (run.steps.filter((step) => step.kind === 'TOOL').length >= config.toolCalls ||
+      if (run.steps.filter((step) => step.kind === 'TOOL').length >= Math.min(config.toolCalls,
+          profile?.policy?.toolCalls ?? Infinity) ||
           run.steps.some((step) => ['PENDING', 'EXECUTING'].includes(step.state))) throw busy()
       const modelJobs = await tx.inferenceJob.findMany({ where: { agentStep: { runId: run.id }, status: 'SUCCEEDED' },
         select: { toolCalls: true } })

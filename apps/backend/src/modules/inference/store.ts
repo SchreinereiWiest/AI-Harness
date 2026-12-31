@@ -92,7 +92,7 @@ export function createJobStore(db: Database, config: InferenceConfig) {
   }
 
   async function enqueue(tx: Transaction, ownerId: string, key: string, input: ScheduledInference, retryOfId?: string,
-    budget?: { waitingUntil: Date; runUntil: Date }) {
+    budget?: { waitingUntil: Date; runUntil: Date }, privateArtifact = false) {
     const now = new Date()
     const fingerprint = createHash('sha256').update(JSON.stringify({ input, retryOfId })).digest('hex')
     const previous = await tx.inferenceJob.findUnique({ where: { ownerId_idempotencyKey: { ownerId, idempotencyKey: key } } })
@@ -103,7 +103,7 @@ export function createJobStore(db: Database, config: InferenceConfig) {
     if (input.kind === 'RENDER') await assertRenderTurn(tx, ownerId, input.turnId)
     const image = input.kind === 'VISION' ? input.image :
       input.kind === 'MULTIMODAL_EMBED' && input.value.modality === 'image' ? input.value.image : undefined
-    if (image) await assertVisionInput(tx, ownerId, image)
+    if (image && !privateArtifact) await assertVisionInput(tx, ownerId, image)
     await recover(tx, now)
     const active = { status: { in: [...queuedOrRunning] } }
     if (await tx.inferenceJob.count({ where: { ...active, ownerId } }) >= 8 ||
@@ -111,7 +111,7 @@ export function createJobStore(db: Database, config: InferenceConfig) {
       throw new ApiError(429, 'INFERENCE_QUEUE_FULL', 'The inference queue is full.')
     }
     return tx.inferenceJob.create({ data: {
-      ownerId, idempotencyKey: key, fingerprint, inputFileId: image?.id, kind: input.kind, routing: input.routing,
+      ownerId, idempotencyKey: key, fingerprint, inputFileId: privateArtifact ? undefined : image?.id, kind: input.kind, routing: input.routing,
       interactive: input.kind === 'CHAT', requestedNodeId: input.model.nodeId,
       modelName: input.model.name, modelDigest: input.model.digest, request: json(input), retryOfId,
       createdAt: now, nextCheckAt: now, runUntil: budget?.runUntil,
@@ -142,6 +142,10 @@ export function createJobStore(db: Database, config: InferenceConfig) {
     async enqueueIn(tx: Transaction, ownerId: string, key: string, input: InferenceRequest, retryOfId?: string) {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(684215901)`
       return enqueue(tx, ownerId, key, input, retryOfId)
+    },
+    async enqueueArtifact(tx: Transaction, ownerId: string, key: string, input: InferenceRequest, expiresAt: Date) {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(684215901)`
+      return enqueue(tx, ownerId, key, input, undefined, { waitingUntil: expiresAt, runUntil: expiresAt }, true)
     },
     async enqueueAgent(tx: Transaction, ownerId: string, key: string, input: Extract<ScheduledInference, { agent: true }>,
       budget?: { waitingUntil: Date; runUntil: Date }) {

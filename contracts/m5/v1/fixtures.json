@@ -1,0 +1,60 @@
+{
+  "version": "1.0.0",
+  "note": "Deterministic serialization inputs. These values are not credentials.",
+  "artifactCompute": {
+    "binding": {
+      "version": 1,
+      "id": "11111111-1111-4111-8111-000000000001",
+      "audience": "urn:fixture:harness-compute",
+      "clientId": "11111111-1111-4111-8111-000000000002",
+      "tenant": "11111111-1111-4111-8111-000000000003",
+      "subject": "11111111-1111-4111-8111-000000000004",
+      "project": "11111111-1111-4111-8111-000000000005",
+      "assetId": "11111111-1111-4111-8111-000000000006",
+      "assetRevision": 7,
+      "assetHash": "96f191460c30cb1bbcae0779afb06a11c032b9a8a3aedb9cfcb44b0e2460b1e4",
+      "purpose": "design-library-tagging",
+      "sha256": "b98071810d4a9f89215f30f6c7590ac0b0a6693cdd3a1b9de4969f2d5f73cdff",
+      "mimeType": "image/png",
+      "bytes": 24,
+      "dataPolicy": "LOCAL_ONLY"
+    },
+    "bindingHash": "efba855ea1988b59f7c8d3eec2193cc6dad515abfab3b7f5fe5d320e2841c037"
+  },
+  "designService": {
+    "input": {
+      "peer": "urn:fixture:design",
+      "audience": "urn:fixture:design-service",
+      "tenantId": "11111111-1111-4111-8111-000000000003",
+      "codeHash": "40c8204aed6d75dfa6458c989b4de878da80bd8614f0e68c55695a11988e6b55",
+      "scopes": [
+        "library.search",
+        "integration.capabilities"
+      ],
+      "projectIds": [
+        "11111111-1111-4111-8111-000000000005"
+      ],
+      "delegationKey": "fixture-public-key-for-transcript-only"
+    },
+    "challenge": {
+      "version": 1,
+      "exchangeId": "11111111-1111-4111-8111-000000000001",
+      "pairingId": "11111111-1111-4111-8111-000000000002",
+      "nonce": "0000000000000000000000000000000000000000000",
+      "fingerprint": "f8183861cec6cbe8d1b54d7e158f18701d1b1065c34659031c45fa9c50af8202",
+      "expiresAt": "2026-01-01T00:10:00.000Z"
+    },
+    "transcriptSha256": "7394558860aed6698ec1ce7ff541ae490b7c465b59c0c5c9dd0c9cf2ab58f4c5"
+  },
+  "carpenters": {
+    "operation": "verify",
+    "body": "{}",
+    "bodyHash": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+  },
+  "trading": {
+    "operation": "list_watchlists",
+    "method": "GET",
+    "target": "/api/service/v1/watchlists?limit=10",
+    "bodyHash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  }
+}

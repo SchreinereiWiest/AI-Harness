@@ -1,4 +1,4 @@
-export type ApplicationType = 'CP' | 'DESIGN' | 'HOME'
+export type ApplicationType = 'CP' | 'DESIGN' | 'HOME' | 'TRADING' | 'GENERIC'
 export type ApplicationMode = 'MOCK' | 'TEST' | 'LIVE'
 export interface ApplicationIntegrationInput {
   version: number

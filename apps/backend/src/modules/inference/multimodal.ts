@@ -72,21 +72,24 @@ export async function embedInSharedSpace(client: Pick<TargetClient, 'multimodal'
   }
 }
 
-export function createMultimodalExecutor(compute: ComputeModule, db: Database, client: TargetClient) {
+export function createMultimodalExecutor(compute: ComputeModule, db: Database, client: TargetClient,
+  loadImage?: (ref: import('@ai-harness/shared').ArtifactInputRef, owner: string, job?: string) => Promise<Buffer>) {
   const files = createFileStore(db)
-  return async (input: Extract<InferenceRequest, { kind: 'MULTIMODAL_EMBED' }>, job: { ownerId: string },
+  return async (input: Extract<InferenceRequest, { kind: 'MULTIMODAL_EMBED' }>, job: { ownerId: string; id?: string },
     parent: AbortSignal, dispatch: (state: boolean) => void) => {
+    const imageBytes = async (ref: import('@ai-harness/shared').ArtifactInputRef) =>
+      loadImage ? loadImage(ref, job.ownerId, job.id) : files.read(ref.id, job.ownerId, ref.revision, ref.sha256)
     const deployment = permitsMultimodal(input, await multimodalDeployment(compute))
     if (!deployment) throw new RemoteFailure('blocked')
     const signal = AbortSignal.any([parent, AbortSignal.timeout(deployment.timeoutMs)])
     const data = input.value.modality === 'image' ? {
-      modality: 'image' as const, image: await files.read(input.value.image.id, job.ownerId, input.value.image.revision, input.value.image.sha256),
+      modality: 'image' as const, image: await imageBytes(input.value.image),
     } : input.value
     signal.throwIfAborted()
     const result = await embedInSharedSpace(client, deployment, data, signal, () => dispatch(true))
     dispatch(false)
     if (input.value.modality === 'image') {
-      await files.read(input.value.image.id, job.ownerId, input.value.image.revision, input.value.image.sha256)
+      await imageBytes(input.value.image)
     }
     return result
   }

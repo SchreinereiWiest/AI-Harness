@@ -88,6 +88,7 @@ export function routeJob(input: ScheduledInference, nodes: Snapshot[], reservati
   const now = state?.now ?? Date.now()
   let release: { nodeId: string; at: Date | null } | undefined
   for (const snapshot of nodes) {
+    if ('agent' in input && input.allowedNodes && !input.allowedNodes.includes(snapshot.node.id)) continue
     if ((input.routing === 'MANUAL' || !input.model.digest) && snapshot.node.id !== input.model.nodeId) continue
     const blocked = nodeBlockReason(snapshot)
     if (blocked) {

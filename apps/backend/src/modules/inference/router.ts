@@ -85,7 +85,7 @@ export function createInferenceRouter(
   }
 
   async function owned(job: string, ownerId: string) {
-    const query = { where: { id: job, ownerId }, include: { agentStep: { select: { runId: true } } } }
+    const query = { where: { id: job, ownerId, appArtifactGrant: null }, include: { agentStep: { select: { runId: true } } } }
     let row = await db.inferenceJob.findFirst(query)
     if (row && !terminal(row.status) &&
       (row.leaseUntil ?? row.waitingUntil).getTime() <= Date.now()) {
@@ -183,7 +183,7 @@ export function createInferenceRouter(
     const user = res.locals.user!
     const rows = await db.inferenceJob.findMany({
       where: {
-        ownerId: user.role === 'ADMIN' ? undefined : user.id, status,
+        ownerId: user.role === 'ADMIN' ? undefined : user.id, status, appArtifactGrant: null,
         OR: node ? [{ nodeId: node }, { requestedNodeId: node }] : undefined,
         modelName: model ? { contains: model, mode: 'insensitive' } : undefined,
       },
@@ -205,7 +205,7 @@ export function createInferenceRouter(
   router.get('/jobs/:id', async (req, res) => {
     const user = res.locals.user!
     const row = await db.inferenceJob.findFirst({
-      where: { id: id(req.params.id), ownerId: user.role === 'ADMIN' ? undefined : user.id }, select: metadata,
+      where: { id: id(req.params.id), ownerId: user.role === 'ADMIN' ? undefined : user.id, appArtifactGrant: null }, select: metadata,
     })
     if (!row) throw absent()
     res.json(view(row, user.id, user.role === 'ADMIN'))

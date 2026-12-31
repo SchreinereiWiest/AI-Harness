@@ -3,6 +3,10 @@ import { request } from 'node:https'
 import { ApiError } from '../../http/errors.js'
 import { endpoint, privateAddress, type AppTarget } from './deployment.js'
 import { securityZones } from '../security/zones.js'
+import { tradingRoot } from '../security/pairing/trading-protocol.js'
+import { tradingTools, type TradingTool } from './trading.js'
+import { z } from 'zod'
+import { designPaths } from '../security/pairing/design-protocol.js'
 import { entityId } from './catalog.js'
 
 const cpPaths = {
@@ -34,7 +38,7 @@ export function createAppTransport(env: NodeJS.ProcessEnv = process.env, resolve
   managedSecrets?: (target: AppTarget) => Promise<{ token?: string; ca?: string; key?: string; cert?: string }>) {
   const limits = new Map<string, { started: number; count: number; active: number; failures: number; blockedUntil: number }>()
 
-  async function send(target: AppTarget, path: string, parent: AbortSignal, body?: string, delegation?: string) {
+  async function send(target: AppTarget, path: string, parent: AbortSignal, body?: string, delegation?: string, delegateHeader = 'X-CP-Delegation') {
     const zone = target.managed && securityZones(env).endpoint(target.managed.zone, 'APP_' + target.type, target.url)
     const url = zone ? zone.url : endpoint(target)
     const { token, ca, key, cert } = target.managed
@@ -76,7 +80,7 @@ export function createAppTransport(env: NodeJS.ProcessEnv = process.env, resolve
           headers: {
             Host: url.host, Accept: 'application/json', Authorization: 'Bearer ' + token,
             ...(body === undefined ? {} : { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) }),
-            ...(delegation ? { 'X-CP-Delegation': delegation } : {}),
+            ...(delegation ? { [delegateHeader]: delegation } : {}),
           },
         }, async response => {
           try {
@@ -134,6 +138,30 @@ export function createAppTransport(env: NodeJS.ProcessEnv = process.env, resolve
       if (target.type !== 'CP' || !Object.hasOwn(cpPaths, operation) ||
           (operation === 'integration.capabilities.read' ? body !== undefined || Boolean(delegation) : !body || !delegation)) throw blocked()
       return send(target, cpPaths[operation], signal, body, delegation)
+    },
+    design(target: AppTarget, operation: keyof typeof designPaths, signal: AbortSignal, delegation: string, body?: string) {
+      if (target.type !== 'DESIGN' || !target.managed?.clientTls || !target.design || !delegation ||
+          !Object.hasOwn(designPaths, operation) || (operation === 'integration.capabilities') !== (body === undefined)) throw blocked()
+      return send(target, '/api/service/v1' + designPaths[operation], signal, body, delegation, 'X-MDS-Delegation')
+    },
+    tradingPath(operation: TradingTool | 'get_capabilities' | 'test_connection', params: { id?: string; after?: string } = {}) {
+      if (operation === 'get_capabilities') return tradingRoot + '/capabilities'
+      if (operation === 'test_connection') return tradingRoot + '/connection-test'
+      if (!Object.hasOwn(tradingTools, operation)) throw blocked()
+      const tool = tradingTools[operation]
+      if (tool.path.includes('{id}') !== Boolean(params.id) || params.id && !z.uuid().safeParse(params.id).success ||
+          params.after && (!tool.paginated || !z.uuid().safeParse(params.after).success)) throw blocked()
+      const path = tradingRoot + tool.path.replace('{id}', params.id ?? '')
+      return tool.paginated ? path + (operation === 'trading_notes' ? '?limit=3' : '?limit=10') + (params.after ? '&after=' + params.after : '') : path
+    },
+    trading(target: AppTarget, path: string, signal: AbortSignal, delegation: string) {
+      if (target.type !== 'TRADING' || !target.trading || !target.managed?.clientTls || !delegation ||
+          !path.startsWith(tradingRoot + '/')) throw blocked()
+      return send(target, path, signal, undefined, delegation, 'X-Harness-Delegation')
+    },
+    genericProbe(target: AppTarget, signal: AbortSignal) {
+      if (target.type !== 'GENERIC') throw blocked()
+      return send(target, target.healthPath ?? '/health', signal)
     },
     homeForecast(target: AppTarget, signal: AbortSignal, entity: string) {
       if (target.type !== 'HOME' || !target.allowForecast || !entity.startsWith('weather.') ||

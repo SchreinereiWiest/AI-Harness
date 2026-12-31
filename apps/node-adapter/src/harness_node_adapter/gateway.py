@@ -19,7 +19,7 @@ BINDING = web.AppKey("binding", Binding)
 
 
 def arguments(value, name="demo_status"):
-    if not isinstance(value, dict) or len(canonical(value)) > 2048:
+    if not isinstance(value, dict) or len(canonical(value)) > 4096:
         raise Refusal()
     if name in DEMO_TOOLS:
         if set(value) != {"reference"} or value["reference"] not in ("demo-a", "demo-b"):
@@ -27,9 +27,19 @@ def arguments(value, name="demo_status"):
     elif name in APP_TOOLS:
         def simple(item):
             return ((isinstance(item, str) and len(item) <= 512) or type(item) in (int, float, bool) or
-                    (isinstance(item, list) and len(item) <= 12 and
+                    (isinstance(item, list) and len(item) <= 15 and
                      all(isinstance(part, str) and len(part) <= 200 for part in item)))
-        if len(value) > 8 or any(len(key) > 64 or not simple(item) for key, item in value.items()):
+        def import_items(item):
+            return isinstance(item, list) and 1 <= len(item) <= 12 and all(
+                isinstance(part, dict) and set(part) == {"name", "contentHash", "byteSize", "mimeType"} and
+                isinstance(part["name"], str) and len(part["name"]) <= 100 and
+                isinstance(part["contentHash"], str) and re.fullmatch(r"[a-f0-9]{64}", part["contentHash"]) and
+                type(part["byteSize"]) is int and part["byteSize"] > 0 and
+                part["mimeType"] in ("image/avif", "image/jpeg", "image/png", "image/webp") for part in item)
+
+        if len(value) > 8 or any(len(key) > 64 or not (
+                import_items(item) if name == "design_import_manifest" and key == "items" else simple(item))
+                for key, item in value.items()):
             raise Refusal()
     else:
         raise Refusal()
@@ -95,7 +105,7 @@ def offered(call, allowed):
     fn = call["function"]
     if not isinstance(fn, dict) or set(fn) != {"name", "arguments"} or fn["name"] not in allowed:
         raise Refusal()
-    if not isinstance(fn["arguments"], str) or len(fn["arguments"]) > 2048:
+    if not isinstance(fn["arguments"], str) or len(fn["arguments"]) > 4096:
         raise Refusal()
     return call["id"], fn["name"], arguments(strict_json(fn["arguments"]), fn["name"])
 

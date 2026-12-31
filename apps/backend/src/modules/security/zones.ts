@@ -2,7 +2,7 @@ import { BlockList, isIP } from 'node:net'
 import { z } from 'zod'
 import { invalid, protectedConfig } from './bootstrap.js'
 
-export const serviceKinds = ['APP_CP', 'APP_HOME', 'APP_DESIGN', 'NODE', 'COMPUTE_OLLAMA', 'COMPUTE_TELEMETRY',
+export const serviceKinds = ['APP_CP', 'APP_HOME', 'APP_DESIGN', 'APP_TRADING', 'APP_GENERIC', 'NODE', 'COMPUTE_OLLAMA', 'COMPUTE_TELEMETRY',
   'COMPUTE_INFERENCE', 'COMPUTE_HERMES', 'COMPUTE_SPEECH', 'COMPUTE_COMFY', 'COMPUTE_MULTIMODAL'] as const
 const dns = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/
 const cidr = z.string().regex(/^[\d.]+\/\d{1,2}$/).refine(value => {

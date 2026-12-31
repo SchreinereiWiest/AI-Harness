@@ -35,6 +35,7 @@ let
         text_approved = cfg.textApproved;
         tools_approved = cfg.toolsApproved;
         manifest_key = cfg.manifestKeyFile;
+        signed_application_tools = cfg.signedApplicationTools;
       }
     );
   packageCommand = lib.getExe cfg.package;
@@ -212,6 +213,19 @@ in
     tools = lib.mkOption {
       type = lib.types.listOf (
         lib.types.enum [
+          "design_library_metadata"
+          "design_library_search"
+          "design_tag_draft"
+          "design_import_manifest"
+          "trading_watchlists"
+          "trading_watchlist_entries"
+          "trading_instruments"
+          "trading_reference_quote"
+          "trading_portfolios"
+          "trading_portfolio_positions"
+          "trading_analysis"
+          "trading_strategies"
+          "trading_notes"
           "demo_status"
           "demo_draft"
           "cp_daily_briefing"
@@ -250,6 +264,7 @@ in
       type = lib.types.nullOr localPath;
       default = null;
     };
+    signedApplicationTools = lib.mkEnableOption "the application tool catalog from a signed Harness run manifest";
     toolsApproved = lib.mkOption {
       type = lib.types.bool;
       default = false;
@@ -275,12 +290,16 @@ in
         message = "Harness output must fit the context.";
       }
       {
-        assertion = lib.unique cfg.tools == cfg.tools && (cfg.tools != [ ]) == (cfg.toolCalls > 0);
+        assertion = lib.unique cfg.tools == cfg.tools && (cfg.tools != [ ] || cfg.signedApplicationTools) == (cfg.toolCalls > 0);
         message = "Harness tool names must be distinct and match the tool-call budget.";
       }
       {
-        assertion = cfg.tools == [ ] || (cfg.textApproved && cfg.toolsApproved);
+        assertion = (cfg.tools == [ ] && !cfg.signedApplicationTools) || (cfg.textApproved && cfg.toolsApproved);
         message = "Harness tools require the text and tool approvals.";
+      }
+      {
+        assertion = !cfg.signedApplicationTools || cfg.manifestKeyFile != null;
+        message = "Signed application tools require the Harness manifest verification key.";
       }
       {
         assertion =

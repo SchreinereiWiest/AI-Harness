@@ -43,3 +43,7 @@ Die Beispieladressen und `.test`-Namen sind Platzhalter. Für ACME einen gültig
 - [M5-Anwendungsintegration und Abnahmestand](m5-applications.md)
 
 - [Security Center, private PKI und dynamische Dienste](security-control-plane.md)
+
+- [M5-Integrationsvertrag](integration-contract-v1.md)
+- [Deployment Book](deployment-book.md)
+- [M5-Abschlussbericht](m5-abschlussbericht.md)

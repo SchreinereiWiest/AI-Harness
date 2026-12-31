@@ -1,4 +1,4 @@
-import { activeAppDeployment, managedAppSecrets } from './registry.js'
+import { activeAppDeployment, managedAppDelegation, managedAppSecrets } from './registry.js'
 import { createAppTransport } from './transport.js'
 import { Router, json } from 'express'
 import { z } from 'zod'
@@ -21,7 +21,7 @@ const input = z.strictObject({
 
 export function createIntegrationsRouter(db: Database, auth: ReturnType<typeof createAuth>, agent: AgentConfig | null) {
   const router = Router()
-  const connectors = createConnectors(createAppTransport(process.env, undefined, managedAppSecrets(db)))
+  const connectors = createConnectors(createAppTransport(process.env, undefined, managedAppSecrets(db)), managedAppDelegation(db))
   router.use(auth.requireSession)
   router.get('/features', async (_req, res) => {
     const owner = res.locals.user!.id
@@ -46,7 +46,7 @@ export function createIntegrationsRouter(db: Database, auth: ReturnType<typeof c
     res.json({
       entries: rows, targets: deployment.targets.map(({ id, type, allowLive }) => ({ id, type, allowLive })),
       catalog: appType.options.map(type => ({
-        type, scopes: appScopes(type), contract: type === 'CP' ? '1.2.0' : type === 'HOME' ? 'REST' : 'fixture-v1',
+        type, scopes: appScopes(type), contract: type === 'CP' ? 'cp-service-v1' : type === 'DESIGN' ? 'mds-service-1.0' : type === 'TRADING' ? 'tc-service-v1' : 'REST',
         operations: Object.entries(operations).filter(([, operation]) => operation.app === type)
           .map(([id, operation]) => ({ id, scope: operation.scope, effect: operation.effect, dataClass: operation.dataClass })),
       })),

@@ -25,21 +25,24 @@ export async function tlsFixture(t: TestContext) {
   const issuer = await readFile(join(dir, 'issuer.pem'))
   const ca = await readFile(join(dir, 'root.pem'))
 
-  const leafExtensions = (purpose: 'serverAuth' | 'clientAuth') =>
-    'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=' + purpose + '\n' +
-    'subjectAltName=DNS:' + callbackHost + '\n'
   let number = 1
-  async function issue(days = 2, purpose: 'serverAuth' | 'clientAuth' = 'serverAuth') {
+  async function signCsr(csr: Buffer | string, commonName: string, days: number, purpose: 'serverAuth' | 'clientAuth', san: string) {
     const serial = ++number
     const name = `server-${serial}`
+    await writeFile(join(dir, name + '.csr'), csr)
+    await writeFile(join(dir, name + '.ext'),
+      'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=' + purpose + '\nsubjectAltName=' + san + '\n')
+    open('x509', '-req', '-in', name + '.csr', '-CA', 'issuer.pem', '-CAkey', 'issuer.key', '-set_serial', String(serial),
+      '-subj', '/CN=' + commonName, '-extfile', name + '.ext', '-days', String(days), '-out', name + '.pem')
+    const leaf = await readFile(join(dir, name + '.pem'))
+    return { leaf, cert: Buffer.concat([leaf, issuer]), fingerprint: new X509Certificate(leaf).fingerprint256 }
+  }
+  async function issue(days = 2, purpose: 'serverAuth' | 'clientAuth' = 'serverAuth', san = 'DNS:' + callbackHost) {
+    const name = `request-${number + 1}`
     open('req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-noenc',
       '-subj', '/CN=' + callbackHost, '-out', name + '.csr', '-keyout', name + '.key')
-    await writeFile(join(dir, name + '.ext'), leafExtensions(purpose))
-    open('x509', '-req', '-in', name + '.csr', '-CA', 'issuer.pem', '-CAkey', 'issuer.key', '-set_serial', String(serial),
-      '-extfile', name + '.ext', '-days', String(days), '-out', name + '.pem')
-    const leaf = await readFile(join(dir, name + '.pem'))
-    const key = await readFile(join(dir, name + '.key'))
-    return { leaf, cert: Buffer.concat([leaf, issuer]), key, fingerprint: new X509Certificate(leaf).fingerprint256 }
+    return { ...await signCsr(await readFile(join(dir, name + '.csr')), callbackHost, days, purpose, san),
+      key: await readFile(join(dir, name + '.key')) }
   }
 
   const certFile = join(dir, 'tls.crt')
@@ -56,7 +59,7 @@ export async function tlsFixture(t: TestContext) {
     await symlink(name, join(dir, '..next'))
     await rename(join(dir, '..next'), join(dir, '..data'))
   }
-  return { ca, certFile, keyFile, issue, publish }
+  return { ca, issuer, certFile, keyFile, issue, publish, signCsr }
 }
 
 type Request = RequestOptions & { body?: string | Buffer }

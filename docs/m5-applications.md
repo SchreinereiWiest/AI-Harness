@@ -1,5 +1,7 @@
 # M5-Anwendungsintegration
 
+Für Online-Pairing, die aktuellen App- und Compute-Listener und den Abnahmestand siehe den [M5-Vertrag](integration-contract-v1.md), das [Deployment Book](deployment-book.md) und den [Abschlussbericht](m5-abschlussbericht.md). Die statische Konfiguration auf dieser Seite beschreibt den Übergangspfad.
+
 Die Harness-Anwendungsregistry verwaltet getrennte Carpenters-, Design-Suite- und Home-Assistant-Zugänge. Compute, Speech und Hermes behalten ihre vorhandenen Konfigurationswege. Die Profilauflösung verwendet denselben Pfad für Text und bestätigte Voice-Transkripte. Automatische Anwendungswahl ist ein Routingvorschlag. Die Registry, die wirksame Zuordnung und der gebundene Run entscheiden über Toolzugriff.
 
 ## Abnahmestand

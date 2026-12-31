@@ -2,6 +2,7 @@
 """Native AI Harness enrollment and control-plane certificate client."""
 
 import argparse
+import csv
 import base64
 import contextlib
 import fcntl
@@ -283,12 +284,16 @@ class Node:
         gpus = []
         if self.args.nvidia_smi:
             try:
-                result = subprocess.run((self.args.nvidia_smi, "--query-gpu=uuid,memory.total",
+                result = subprocess.run((self.args.nvidia_smi, "--query-gpu=uuid,memory.total,memory.free,name",
                                         "--format=csv,noheader,nounits"), capture_output=True, text=True, check=True, timeout=4)
-                for line in result.stdout.splitlines()[:64]:
-                    gpu, memory = (part.strip() for part in line.split(",", maxsplit=1))
+                for gpu, memory, available, model in csv.reader(result.stdout.splitlines()[:64], skipinitialspace=True):
                     if re.fullmatch(r"[a-zA-Z0-9_.:+-]{1,120}", gpu) and memory.isdecimal():
-                        gpus.append({"id": gpu, "memoryMiB": int(memory)})
+                        info = {"id": gpu, "memoryMiB": int(memory)}
+                        if available.isdecimal() and int(available) <= int(memory):
+                            info["availableMiB"] = int(available)
+                        if model.strip():
+                            info["model"] = model.strip()[:160]
+                        gpus.append(info)
             except (OSError, ValueError, subprocess.SubprocessError):
                 pass
         detected = self.proxy.inventory() if self.proxy else {"providers": []}

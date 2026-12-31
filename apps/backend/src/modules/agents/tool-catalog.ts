@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { Role } from '@ai-harness/shared'
+import type { AssistantProfilePolicy, Role } from '@ai-harness/shared'
 import { isAppOperation, operations, type AppOperation } from '../integrations/catalog.js'
 import { runBindings } from '../integrations/policy.js'
 
@@ -21,9 +21,11 @@ export const tools = { ...demo, ...appTools }
 export type ToolName = DemoName | AppOperation
 export const toolNames = Object.keys(tools) as [ToolName, ...ToolName[]]
 
-export function toolsForRun(configured: ToolName[], bindings: unknown) {
+export function toolsForRun(configured: ToolName[], bindings: unknown, policy?: AssistantProfilePolicy) {
   const available = runBindings(bindings)
-  return configured.filter(name => isAppOperation(name) ? Object.hasOwn(available, name) : !Object.keys(available).length).slice(0, 8)
+  if (policy?.toolCalls === 0) return []
+  return configured.filter(name => (!policy?.tools || policy.tools.includes(name)) &&
+    (isAppOperation(name) ? Object.hasOwn(available, name) : !Object.keys(available).length)).slice(0, 8)
 }
 export const isTool = (value: string): value is ToolName => Object.hasOwn(tools, value)
 export function toolSchema(name: ToolName) {

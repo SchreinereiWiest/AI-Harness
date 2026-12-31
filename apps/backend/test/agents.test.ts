@@ -21,6 +21,7 @@ import { readComputeConfig } from '../src/modules/compute/config.js'
 import { createCompute } from '../src/modules/compute/index.js'
 import { createJobStore, timeline } from '../src/modules/inference/store.js'
 import { readInferenceConfig, parseInferenceRequest } from '../src/modules/inference/validation.js'
+import { parseScheduledInference } from '../src/modules/inference/validation.js'
 import { routeJob, type Snapshot } from '../src/modules/inference/routing.js'
 import { tlsFixture, tlsRequest } from './fixtures/gateway-tls.js'
 
@@ -338,6 +339,9 @@ test('owned runs, recovery, cancellation, M2 callbacks and approval share durabl
   assert.equal(routeJob(reference, [legacy, alternate], []).selected, null)
   assert.equal(routeJob({ ...reference, routing: 'AUTO', model: { ...reference.model, digest: 'wrong' } }, [alternate], []).selected, null)
   assert.equal(routeJob({ ...reference, contextTokens: 65536 + 1 }, [alternate], []).selected, null)
+  const automaticAgent = parseScheduledInference({ ...(child.request as object), routing: 'AUTO', allowedNodes: [alternate.node.id] })
+  assert.equal(routeJob(automaticAgent, [legacy, alternate], []).selected?.node.id, alternate.node.id)
+  assert.equal(routeJob(automaticAgent, [legacy], []).selected, null)
 
   assert.equal(await jobs.claim('fixture-a', [snapshot()]), null)
   assert.equal((await blocked()).reason, 'MODEL_SWITCH_NEEDED')

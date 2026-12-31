@@ -8,7 +8,7 @@ import { failureState } from '../../adapters/compute/transport.js'
 import type { Hermes, HermesEvent } from '../../adapters/compute/hermes.js'
 import type { Database } from '../../db/client.js'
 import { log } from '../../logging.js'
-import { instructionsForRun } from '../assistant/profiles.js'
+import { runProfile } from '../assistant/profiles.js'
 import { createJobStore, json, terminal } from '../inference/store.js'
 import { delegation, signedOptions, type AgentConfig } from './config.js'
 import { active, audit, createAgentStore, locked, runDetails, type Run, type Tx } from './store.js'
@@ -104,9 +104,11 @@ export function createAgentWorker(db: Database, config: AgentConfig | null, lega
       let ready = false
       let selected: RuntimeIdentity | undefined
       let instructions: string | undefined
-      const names = toolsForRun(config.tools, claim.appBindings)
+      let names: ReturnType<typeof toolsForRun> = []
       try {
-        instructions = await instructionsForRun(db, claim.id)
+        const profile = await runProfile(db, claim.id)
+        names = toolsForRun(config.tools, claim.appBindings, profile?.policy)
+        instructions = profile?.systemPrompt || undefined
         for (const name of names) if (isAppOperation(name)) {
           await authorizeOperation(db, claim.session.ownerId, claim.appBindings, name, null)
         }

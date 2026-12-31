@@ -7,6 +7,7 @@ import type { Database } from '../../../db/client.js'
 import { ApiError } from '../../../http/errors.js'
 import { appScopes } from '../../integrations/catalog.js'
 import { managedAppConfig } from '../../integrations/deployment.js'
+import { isCarpentersPaired } from './carpenters.js'
 import { audit, conflict, invalid, securityBootstrap, unavailable } from '../bootstrap.js'
 import { vault } from '../credentials.js'
 import { digest } from '../pki.js'
@@ -40,7 +41,7 @@ export async function pairApplication(db: Database, id: string, input: z.infer<t
   const row = await db.$transaction(async tx => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(684215906)`
     const target = await tx.serviceIdentity.findUnique({ where: { id, kind: 'APP_CP', state: 'PENDING' } })
-    if (!target || !target.endpoint || !z.uuid().safeParse(target.tenant).success) throw blocked()
+    if (!target || isCarpentersPaired(target.config) || !target.endpoint || !z.uuid().safeParse(target.tenant).success) throw blocked()
     const previous = await tx.serviceExchange.findUnique({ where: { id: input.exchangeId } })
     if (previous && (previous.serviceId !== id || previous.fingerprint !== requestId || previous.codeHash !== digest(input.code) ||
         previous.epoch !== target.epoch || previous.expiresAt <= new Date())) throw blocked()

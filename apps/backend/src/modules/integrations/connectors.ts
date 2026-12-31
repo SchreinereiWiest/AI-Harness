@@ -1,5 +1,8 @@
-import { createHash, createPrivateKey, createPublicKey, randomBytes, sign } from 'node:crypto'
+import { createHash, createPrivateKey, createPublicKey, randomBytes, randomUUID, sign } from 'node:crypto'
 import { z } from 'zod'
+import { designCapabilities, designDelegation, designPaths } from '../security/pairing/design-protocol.js'
+import { tradingProof, tradingRoot, tradingScopes } from '../security/pairing/trading-protocol.js'
+import { isTradingTool, tradingTools, type TradingTool } from './trading.js'
 import { ApiError } from '../../http/errors.js'
 import { operations, cpMutation, isCpDraft, type AppOperation, type CpDraftTool } from './catalog.js'
 import type { AppGrant, AppTarget } from './deployment.js'
@@ -109,6 +112,12 @@ function mock(name: AppOperation, input: unknown, step: string, now: Date, appro
     case 'cp_projects':
     case 'cp_customer_search':
       return { ...info, items: [], nextCursor: null }
+    case 'design_library_metadata':
+    case 'design_library_search':
+      return { ...info, images: [], nextCursor: null }
+    case 'design_tag_draft':
+    case 'design_import_manifest':
+      return { ...info, reference: step, state: approved ? 'draft' : 'denied' }
     case 'design_search': {
       const { tag, after, projectId } = parse(operations[name].input, input)
       return { ...info, items: after ? [] : [{ id: projectId, label: 'Synthetische Designreferenz', revision: 1, tags: [tag] }],
@@ -185,11 +194,62 @@ export function createConnectors(transport = createAppTransport(), managedDelega
     const key = target.managed && await managedDelegation?.(target)
     return cpDelegation(target, grant, scope, origin.run, origin.step, body, undefined, undefined, key || undefined)
   }
-  async function probe(target: AppTarget, signal: AbortSignal) {
+  async function design(target: AppTarget, subject: string, origin: { run: string; step: string },
+    operation: keyof typeof designPaths, signal: AbortSignal, body?: string) {
+    const key = await managedDelegation?.(target)
+    if (!target.design || !target.managed?.clientTls || !key || !target.design.scopes.includes(operation)) {
+      throw new ApiError(403, 'APP_UNAUTHORIZED', 'The Design Suite operation is unavailable.')
+    }
+    const proof = designDelegation(target.design, key, subject, origin.run, origin.step, operation, body ?? '')
+    return transport.design(target, operation, signal, proof, body)
+  }
+  async function trading(target: AppTarget, name: TradingTool | 'get_capabilities' | 'test_connection', origin: { run: string; step: string },
+    signal: AbortSignal, args?: { id?: string; after?: string }) {
+    const key = await managedDelegation?.(target)
+    const account = target.trading
+    if (!account || !target.managed?.clientTls || !key || (isTradingTool(name) && !account.scopes.includes(tradingTools[name].scope))) {
+      throw new ApiError(403, 'APP_UNAUTHORIZED', 'The TradingCockpit operation is unavailable.')
+    }
+    const path = transport.tradingPath(name, args)
+    const proof = tradingProof(key, account, { account, ...origin, method: 'GET', path,
+      operation: isTradingTool(name) ? tradingTools[name].id : name,
+      purpose: name === 'test_connection' ? 'connection-test' : 'trading-research' })
+    return transport.trading(target, path, signal, proof)
+  }
+  async function probe(target: AppTarget, signal: AbortSignal, verify = false) {
     if (target.type === 'CP') {
       const value = parse(cpCapabilities, await transport.cp(target, 'integration.capabilities.read', signal))
       if (value.dataPolicy.source !== 'integration.capabilities.read') throw contract()
       return [...value.operations, ...(value.mutations ?? [])].map(operation => operation.id)
+    }
+    if (target.type === 'DESIGN' && target.design) {
+      const subject = target.design.verificationSubject
+      const origin = { run: randomUUID(), step: randomUUID() }
+      if (verify) parse(z.strictObject({ status: z.literal('verified'), version: z.literal('1.0'), verifiedAt: stamp }),
+        await design(target, subject, origin, 'integration.connection.verify', signal, '{}'))
+      const value = parse(designCapabilities, await design(target, subject, { ...origin, step: randomUUID() }, 'integration.capabilities', signal))
+      if (value.capabilities.some(entry => entry.id !== entry.scope || entry.path !== designPaths[entry.id] ||
+          entry.method !== (entry.id === 'integration.capabilities' ? 'GET' : 'POST'))) throw contract()
+      return value.capabilities.map(entry => entry.scope)
+    }
+    if (target.type === 'TRADING' && target.trading) {
+      const origin = { run: randomUUID(), step: randomUUID() }
+      if (verify) parse(z.strictObject({ version: z.literal('1'), status: z.literal('ok') }),
+        await trading(target, 'test_connection', origin, signal))
+      const actual = parse(z.object({ application: z.literal('TradingCockpit'), version: z.literal('1'),
+        mode: z.literal('read-only'), dataPolicy: z.literal('LOCAL_ONLY'), profile: z.literal('trading'),
+        operations: z.array(z.object({ operationId: z.string(), method: z.literal('GET'),
+          path: z.string(), scope: tradingScopes })).max(Object.keys(tradingTools).length) }),
+      await trading(target, 'get_capabilities', { ...origin, step: randomUUID() }, signal))
+      for (const entry of actual.operations) {
+        const tool = Object.values(tradingTools).find(tool => tool.id === entry.operationId)
+        if (!tool || entry.path !== tradingRoot + tool.path || entry.scope !== tool.scope || !target.trading.scopes.includes(entry.scope)) throw contract()
+      }
+      return [...new Set(actual.operations.map(entry => entry.scope))]
+    }
+    if (target.type === 'GENERIC') {
+      parse(z.object({ status: z.enum(['ok', 'healthy', 'ready']) }), await transport.genericProbe(target, signal))
+      return ['health.read']
     }
     if (target.type === 'HOME') {
       parse(z.strictObject({ message: z.literal('API running.') }), await transport.home(target, signal))
@@ -202,6 +262,7 @@ export function createConnectors(transport = createAppTransport(), managedDelega
     signal: AbortSignal, target?: AppTarget, approved = false) {
     const operation = operations[name]
     const now = new Date()
+    if (!target && isTradingTool(name)) throw contract()
     if (!target) return parse(operation.output, mock(name, input, origin.step, now, approved))
     const info = { retrievedAt: now.toISOString(), synthetic: false }
     if (isCpDraft(name) || name === 'cp_project_commit') {
@@ -311,6 +372,30 @@ export function createConnectors(transport = createAppTransport(), managedDelega
         observedAt: unavailable ? null : observed.toISOString(),
         state: unavailable || !numeric && !simple ? 'unavailable' : now.getTime() - observed.getTime() > 900_000 ? 'stale' : 'observed',
       })
+    }
+    if (isTradingTool(name)) {
+      if (!target.trading || grant.tenant !== target.trading.tenantId || grant.externalActorId !== target.trading.accountId)
+        throw new ApiError(403, 'APP_UNAUTHORIZED', 'The TradingCockpit account is unavailable.')
+      const tool = tradingTools[name]
+      const args = parse(tool.input, input)
+      const raw = await trading(target, name, origin, signal, args)
+      const value = parse(z.object({ version: z.literal('1'), source: z.literal('TradingCockpit'), retrievedAt: stamp, data: tool.data }), raw)
+      return parse(tool.output, { ...info, retrievedAt: value.retrievedAt, data: value.data })
+    }
+    if (name === 'design_library_metadata' || name === 'design_library_search' || name === 'design_tag_draft' || name === 'design_import_manifest') {
+      const args = parse(operations[name].input, input)
+      if (grant.tenant !== target.design?.tenant || !target.design.projectIds.includes(args.projectId) ||
+          !grant.resources.includes(args.projectId)) throw new ApiError(403, 'APP_UNAUTHORIZED', 'The Design Suite project is unavailable.')
+      if ((name === 'design_tag_draft' || name === 'design_import_manifest') && !approved) return parse(operation.output, mock(name, input, origin.step, now, false))
+      const raw = await design(target, grant.subject, origin, operations[name].scope, signal, JSON.stringify(args))
+      if (name === 'design_library_metadata' || name === 'design_library_search') {
+        const value = parse(z.strictObject({ images: z.array(z.strictObject({ id: uuid, title: z.string().max(512).nullable(),
+          projectId: uuid, policyRevision: z.number().int().positive() })).max(20), nextCursor: uuid.nullable() }), raw)
+        if (value.images.some(image => image.projectId !== args.projectId || ('imageId' in args && args.imageId && image.id !== args.imageId))) throw contract()
+        return parse(operation.output, { ...info, ...value })
+      }
+      const value = parse(z.strictObject({ id: uuid, status: z.literal('DRAFT') }), raw)
+      return parse(operation.output, { ...info, reference: value.id, state: 'draft' })
     }
     if (operation.app === 'DESIGN' || name === 'home_light_draft') throw contract()
     const args = parse(operations[name].input, input)

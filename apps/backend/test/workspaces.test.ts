@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net'
 import { test } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import type { Artifact, AssistantOptions, AssistantProfile, Notice, ChatCapability, ChatTurn, ConversationSnapshot, Page, TaskCounts, TaskDetail, TaskSummary } from '@ai-harness/shared'
-import { instructionsForRun } from '../src/modules/assistant/profiles.js'
+import { runProfile } from '../src/modules/assistant/profiles.js'
 import { createApp } from '../src/app.js'
 import { createDatabase } from '../src/db/client.js'
 import { readAgentsConfig } from '../src/modules/agents/config.js'
@@ -257,7 +257,7 @@ test('workspace APIs persist independent chats and expose only scoped task trees
     text: 'Plane diese synthetische Aufgabe schritt für schritt.', mode: 'AUTO', profileId,
   }, randomUUID()), 202)
   assert.equal(automaticAgent.task.type, 'run')
-  assert.equal(await instructionsForRun(db, automaticAgent.task.id), 'Gepinnter synthetischer Profilprompt.')
+  assert.equal((await runProfile(db, automaticAgent.task.id))?.systemPrompt, 'Gepinnter synthetischer Profilprompt.')
   const storedAgent = await db.agentRun.findUniqueOrThrow({ where: { id: automaticAgent.task.id } })
   assert.doesNotMatch(storedAgent.payload ?? '', /Gepinnter synthetischer Profilprompt/)
 

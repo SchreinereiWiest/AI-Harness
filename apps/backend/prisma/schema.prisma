@@ -140,6 +140,8 @@ model InferenceJob {
   inputFileId    String?          @db.Uuid
   inputFile      ResultFile?      @relation(fields: [inputFileId], references: [id], onDelete: SetNull)
 
+  appArtifactGrant AppComputeArtifactGrant?
+
   @@index([inputFileId, status])
 }
 
@@ -436,6 +438,72 @@ model AppComputeRequest {
   @@unique([clientId, sourceItem, fingerprint])
 }
 
+model AppComputeArtifactGrant {
+  id           String   @id @db.Uuid
+  clientId     String
+  ownerId      String   @db.Uuid
+  binding      Json
+  bindingHash  String   @db.Char(64)
+  expiresAt    DateTime
+  closedAt     DateTime?
+  payload      Bytes?
+  jobId        String?  @unique @db.Uuid
+  job          InferenceJob? @relation(fields: [jobId], references: [id], onDelete: SetNull)
+  createdAt    DateTime @default(now())
+
+  @@index([clientId, expiresAt])
+  @@index([expiresAt])
+}
+
+model AppComputePairing {
+  serviceId    String   @id @db.Uuid
+  service      ServiceIdentity @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  tenant       String   @db.Uuid
+  subject      String   @db.Uuid
+  project      String   @db.Uuid
+  peer         String
+  audience     String
+  bootstrap    String   @db.Char(64)
+  scopes       String[]
+  approvedAt   DateTime?
+  createdAt    DateTime @default(now())
+  exchanges    AppComputeExchange[]
+  generations  AppComputeGeneration[]
+
+  @@unique([tenant, subject, project, peer, audience])
+}
+
+model AppComputeExchange {
+  id           String   @id @default(uuid()) @db.Uuid
+  serviceId    String   @db.Uuid
+  pairing      AppComputePairing @relation(fields: [serviceId], references: [serviceId], onDelete: Cascade)
+  codeHash     String   @db.Char(64)
+  peerCert     String   @db.Char(64)
+  rotation     Boolean
+  csr          String
+  fingerprint  String   @db.Char(64)
+  nonce        String
+  expiresAt    DateTime
+  generation   Int?
+
+  @@unique([serviceId, codeHash])
+  @@index([expiresAt])
+}
+
+model AppComputeGeneration {
+  serviceId    String   @db.Uuid
+  pairing      AppComputePairing @relation(fields: [serviceId], references: [serviceId], onDelete: Cascade)
+  generation   Int
+  tokenHash    String   @unique @db.Char(64)
+  fingerprint  String   @unique @db.Char(64)
+  state        String
+  expiresAt    DateTime
+  confirmBy    DateTime?
+
+  @@id([serviceId, generation])
+  @@index([serviceId, state])
+}
+
 enum ServiceState {
   PENDING
   ACTIVE
@@ -451,6 +519,11 @@ enum CredentialKind {
   DELEGATION_KEY
   TLS_CLIENT_KEY
   CA_TRUST
+  CP_PAIRING_PROOF
+  CP_ROTATION
+  DESIGN_PAIRING
+  TRADING_ROTATION
+  APP_COMPUTE_DELIVERY
 }
 
 model SecurityInstallation {
@@ -483,6 +556,7 @@ model ServiceIdentity {
   credentials     ServiceCredential[]
   certificates    ServiceCertificate[]
   exchanges       ServiceExchange[]
+  appComputePairing AppComputePairing?
   createdAt       DateTime     @default(now())
   updatedAt       DateTime     @updatedAt
 
@@ -502,6 +576,8 @@ model ServiceCredential {
   tag         Bytes
   expiresAt   DateTime?
   revokedAt   DateTime?
+  createdAt   DateTime       @default(now())
+  lastUsedAt  DateTime?
   updatedAt   DateTime       @updatedAt
 
   @@unique([serviceId, kind])

@@ -1,0 +1,56 @@
+{
+  "version": "1.0.0",
+  "encoding": "utf-8",
+  "fingerprints": { "certificate": "sha256-hex-of-der", "publicKey": "sha256-hex-of-spki-der" },
+  "profiles": {
+    "carpenters": {
+      "version": "1",
+      "policyVersion": 3,
+      "listenerPort": 5444,
+      "identity": "urn:cp-pairing:harness:{serviceIdentityId}",
+      "discovery": ["GET", "/api/pairing/v1/discovery"],
+      "proofHeader": "X-CP-Pairing-Proof",
+      "delegationHeader": "X-CP-Delegation",
+      "actions": ["claim", "status", "exchange", "reissue", "verify", "rotate", "recover", "revoke"]
+    },
+    "designService": {
+      "pairingVersion": 1,
+      "serviceVersion": "1.0",
+      "policyVersion": 1,
+      "listenerPort": 3443,
+      "identity": "urn:mds:service:{remoteServiceId}",
+      "discovery": ["GET", "/api/service/v1/pairing/discovery"],
+      "delegationHeader": "X-MDS-Delegation",
+      "actions": ["begin", "exchange", "revoke"]
+    },
+    "designCompute": {
+      "version": 1,
+      "listenerPort": 5444,
+      "bootstrapIdentity": "urn:harness:app-compute-bootstrap:{tenantId}",
+      "identity": "urn:harness:app-compute:{serviceIdentityId}",
+      "discovery": ["GET", "/api/app-compute/v1/pairing/discovery"],
+      "artifactGrants": 1,
+      "actions": ["begin", "exchange", "revoke"],
+      "scopes": ["design-library-tagging", "design-library-embedding"]
+    },
+    "trading": {
+      "version": "1",
+      "policyVersion": 1,
+      "listenerPort": 5443,
+      "identity": "urn:harness:instance:{serviceIdentityId}",
+      "delegationHeader": "X-Harness-Delegation",
+      "discovery": ["GET", "/api/service/v1/capabilities"],
+      "actions": ["pairing/challenge", "pairing/exchange", "connection-test", "credentials/rotate", "credentials/confirm", "credentials/revoke"]
+    },
+    "node": {
+      "version": 1,
+      "listenerPort": 5445,
+      "actions": ["exchanges/{id}/challenge", "exchanges/{id}/claim", "heartbeat", "services/{id}/credential", "certificates"]
+    },
+    "agentGateway": {
+      "manifestVersion": 2,
+      "listenerPort": 5443,
+      "passthroughPort": 9443
+    }
+  }
+}

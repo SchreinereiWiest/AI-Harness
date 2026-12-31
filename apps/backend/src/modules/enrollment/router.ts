@@ -18,7 +18,9 @@ const hashSchema = z.string().regex(/^[a-f0-9]{64}$/)
 const name = z.string().regex(/^[a-zA-Z0-9_.:+-]{1,120}$/)
 const inventory = z.strictObject({
   contract: z.literal(1), cpu: z.number().int().min(1).max(8192), ramMiB: z.number().int().min(1).max(100_000_000),
-  gpus: z.array(z.strictObject({ id: name, memoryMiB: z.number().int().min(1).max(10_000_000) })).max(64)
+  gpus: z.array(z.strictObject({ id: name, memoryMiB: z.number().int().min(1).max(10_000_000),
+    model: z.string().min(1).max(160).optional(), availableMiB: z.number().int().min(0).optional() }).refine(
+    gpu => gpu.availableMiB === undefined || gpu.availableMiB <= gpu.memoryMiB)).max(64)
     .refine(rows => new Set(rows.map(row => row.id)).size === rows.length),
   providers: z.array(z.strictObject({ id: name, version: name, ready: z.boolean(),
     bridgePin: name.optional(), toolContract: z.number().int().min(1).max(16).optional() })).max(32)
